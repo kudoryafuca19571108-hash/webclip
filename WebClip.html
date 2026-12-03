@@ -86,6 +86,15 @@ a{color:var(--accent)}
 .tagTbl td.b button{margin-left:4px}
 .tagTbl td.tn{word-break:break-all}
 .emptyMsg{padding:24px 16px;color:var(--sub);line-height:1.7;font-size:13px}
+.tabs{display:flex;margin:-10px -10px 2px;border-bottom:1px solid var(--line)}
+.tabs .tab{flex:1;border:none;border-radius:0;background:transparent;padding:10px 6px 8px;border-bottom:3px solid transparent;color:var(--sub);font-weight:700}
+.tabs .tab:hover{background:#f8fafc}
+.tabs .tab.on{color:var(--accent);border-bottom-color:var(--accent)}
+.tabs .tab small{font-weight:normal;margin-left:3px}
+.kind.mail{background:#ede9fe;color:#5b21b6}
+.rd .mailHead{margin:8px 0;padding:8px 10px;background:#f6f8fb;border:1px solid var(--line2);border-radius:8px;font-size:13px;line-height:1.7;word-break:break-word}
+.rd .mailHead b{display:inline-block;min-width:4.5em;font-weight:normal;color:var(--sub)}
+.dropHint{outline:3px dashed #9db8f5;outline-offset:-6px}
 
 .rd{max-width:800px;margin:0 auto;padding:18px 18px 80px;background:var(--panel);min-height:100%}
 .rd .kindRow{font-size:12px;color:var(--sub)}
@@ -169,6 +178,10 @@ a{color:var(--accent)}
 <div id="layout">
   <section id="listPane" class="pane">
     <div class="listTools">
+      <div class="tabs" role="tablist">
+        <button class="tab on" data-tab="web" role="tab">Webページ<small id="tabNweb"></small></button>
+        <button class="tab" data-tab="mail" role="tab">メール<small id="tabNmail"></small></button>
+      </div>
       <input id="q" type="search" placeholder="検索（タイトル・本文・URL・メモ／#タグ）">
       <div class="row">
         <select id="fSite"><option value="">すべてのサイト</option></select>
@@ -196,19 +209,23 @@ a{color:var(--accent)}
 <div id="dlgWrap" class="modalWrap" hidden><div class="modal" id="dlg"></div></div>
 <div id="toast"></div>
 <input type="file" id="fileIn" accept=".json,application/json" hidden>
+<input type="file" id="mailIn" hidden>
 
 <script>
 'use strict';
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3.0';
 /* 保存データ（IndexedDB "webclip"）
    clips  : { id, kind, url, canonical, title, site, author, published, excerpt, image,
               text, chars, images, tags[], memo, createdAt, updatedAt, order }
             kind = 'divider' は一覧の仕切り（title が表示文字）。order は手動並べ替えの順（小さいほど上、v1.2）
+            kind = 'mail' はメール（v1.3）：title=件名、mailFrom / mailTo / mailCc（文字列）、mailDate（ISO、読めなければ元の文字列）、
+              messageId、attachments[{ name, type, size }]（添付は名前だけ。中身は保存しない）
+            tab = 'mail' はメールタブの仕切り（v1.3。無ければ Webページタブ）
    bodies : { id, html }   … 本文（サニタイズ済み HTML）。保存した画像は data:image/…;base64 で埋め込む（v1.2）
    バックアップ JSON : { app:'WebClip', format:1, version, exportedAt, clips:[{...clip, html}] } */
 const DB_NAME = 'webclip', DB_VER = 1, BACKUP_FORMAT = 1;
-const LS_FS = 'webclip.fontSize', LS_BACKUP = 'webclip.lastBackup', LS_SORT = 'webclip.sort';
-const KIND_LABEL = { article:'本文', page:'ページ全体', selection:'選択範囲', paste:'貼り付け', link:'リンクのみ', divider:'仕切り' };
+const LS_FS = 'webclip.fontSize', LS_BACKUP = 'webclip.lastBackup', LS_SORT = 'webclip.sort', LS_TAB = 'webclip.tab';
+const KIND_LABEL = { article:'本文', page:'ページ全体', selection:'選択範囲', paste:'貼り付け', link:'リンクのみ', divider:'仕切り', mail:'メール' };
 
 /*BM-START*/
 /* ブックマークレット本体。表示中のページの中で実行される。
@@ -710,6 +727,10 @@ function interpretPaste(html, text) {
 function clipToMarkdown(c, html) {
   const q = s => JSON.stringify(String(s || ''));
   const fm = ['---', 'title: ' + q(c.title)];
+  if (c.kind === 'mail') {
+    fm.push('type: "mail"');
+    for (const [k, v] of [['from', c.mailFrom], ['to', c.mailTo], ['cc', c.mailCc], ['date', c.mailDate]]) if (v) fm.push(k + ': ' + q(v));
+  }
   if (c.url) fm.push('source: ' + q(c.url));
   if (c.site) fm.push('site: ' + q(c.site));
   if (c.author) fm.push('author: ' + q(c.author));
@@ -719,6 +740,7 @@ function clipToMarkdown(c, html) {
   fm.push('---');
   let md = fm.join('\n') + '\n\n# ' + mdEsc(c.title || '無題') + '\n\n';
   if (c.url) md += '元ページ: [' + mdEsc(c.site || hostOf(c.url) || c.url) + '](' + mdUrl(c.url) + ')\n\n';
+  if (c.kind === 'mail') md += mailHeadLines(c).map(([k, v]) => '- ' + k + ': ' + mdEsc(v)).join('\n') + '\n\n';
   if (c.memo) md += c.memo.split('\n').map(l => '> ' + l).join('\n') + '\n\n';
   let body = html ? htmlToMarkdown(html) : (c.excerpt ? mdEsc(c.excerpt) : '');
   const first = body.match(/^# (.*)\n*/);
@@ -726,13 +748,14 @@ function clipToMarkdown(c, html) {
   return md + body + '\n';
 }
 function clipToHtml(c, html) {
-  const meta = [c.site || hostOf(c.url), c.author, c.published ? '公開 ' + fmtDate(c.published, false) : '', '保存 ' + fmtDate(c.createdAt)].filter(Boolean).map(escHtml).join(' · ');
+  const meta = (c.kind === 'mail' ? mailHeadLines(c).map(([k, v]) => k + '：' + v).concat(['保存 ' + fmtDate(c.createdAt)]).map(escHtml).join('<br>')
+    : [c.site || hostOf(c.url), c.author, c.published ? '公開 ' + fmtDate(c.published, false) : '', '保存 ' + fmtDate(c.createdAt)].filter(Boolean).map(escHtml).join(' · '));
   return '<!DOCTYPE html>\n<html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<meta name="referrer" content="no-referrer"><title>' + escHtml(c.title) + '</title><style>' +
     'body{max-width:800px;margin:0 auto;padding:20px;font-family:system-ui,-apple-system,"Segoe UI","Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif;line-height:1.85;color:#1d2430;overflow-wrap:anywhere}' +
     'img{max-width:100%;height:auto}pre{overflow:auto;background:#f6f8fa;padding:10px}table{border-collapse:collapse}td,th{border:1px solid #d9dee6;padding:4px 8px}' +
     'blockquote{border-left:3px solid #cbd5e1;margin:1em 0;padding:0 1em;color:#475569}.meta{color:#5d6b7e;font-size:13px}.memo{background:#fff3dc;padding:8px 10px;border-radius:6px;white-space:pre-wrap}' +
-    '</style></head><body>\n<h1>' + escHtml(c.title) + '</h1>\n<p class="meta">' + meta + '<br>' +
+    '</style></head><body>\n<h1>' + escHtml(c.title) + '</h1>\n<p class="meta">' + meta + (c.url ? '<br>' : '') +
     (c.url ? '<a href="' + escHtml(c.url) + '">' + escHtml(c.url) + '</a>' : '') + '</p>\n' +
     (c.memo ? '<div class="memo">' + escHtml(c.memo) + '</div>\n' : '') + '<hr>\n' +
     (html ? sanitizeHtml(html, isHttpUrl(c.url) ? c.url : undefined) : '<p>' + escHtml(c.excerpt || '（リンクのみ）') + '</p>') + '\n</body></html>\n';
@@ -740,22 +763,32 @@ function clipToHtml(c, html) {
 function linksMarkdown(list) {
   const groups = new Map();
   for (const c of list) { const k = siteKey(c); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); }
-  let md = '# WebClip リンク一覧（' + fmtDate(new Date().toISOString()) + ' 書き出し・' + list.length + '件）\n';
+  const mail = list.length > 0 && list.every(c => c.kind === 'mail');
+  let md = '# WebClip ' + (mail ? 'メール' : 'リンク') + '一覧（' + fmtDate(new Date().toISOString()) + ' 書き出し・' + list.length + '件）\n';
   for (const k of Array.from(groups.keys()).sort()) {
     md += '\n## ' + k + '\n\n';
     for (const c of groups.get(k)) {
       const tags = (c.tags || []).map(t => '#' + t.replace(/\s+/g, '_')).join(' ');
-      md += '- ' + (c.url ? '[' + mdEsc(c.title || c.url) + '](' + mdUrl(c.url) + ')' : mdEsc(c.title)) + ' — ' + fmtDate(c.createdAt, false) + (tags ? ' ' + tags : '') + '\n';
+      md += '- ' + (c.url ? '[' + mdEsc(c.title || c.url) + '](' + mdUrl(c.url) + ')' : mdEsc(c.title)) + ' — ' + fmtDate(mailDateIso(c) || c.createdAt, false) + (tags ? ' ' + tags : '') + '\n';
     }
   }
   return md;
 }
-function siteKey(c) { return hostOf(c.url) || '(URLなし)'; }
+function siteKey(c) {
+  if (c.kind === 'mail') { const a = splitAddr(c.mailFrom); return (a.addr || a.name).toLowerCase() || '(差出人なし)'; }
+  return hostOf(c.url) || '(URLなし)';
+}
+function mailDateIso(c) { return /^\d{4}-\d\d-\d\dT/.test(c.mailDate || '') ? c.mailDate : ''; }
+function mailHeadLines(c) {
+  return [['差出人', c.mailFrom], ['宛先', c.mailTo], ['CC', c.mailCc], ['日時', c.mailDate ? fmtDate(c.mailDate) : ''],
+    ['添付', (c.attachments || []).map(a => a.name + (a.size ? '（' + fmtBytes(a.size) + '）' : '')).join('、')]].filter(x => x[1]);
+}
 
 /* 共有メニュー（Web Share Target）で受け取った内容 → 下書き。何もなければ null。
    Android の Chrome は URL を text に入れて送ることが多い。選択文字を共有すると「文字列 + URL（#:~:text=…）」になる。 */
 function draftFromShare(title, text, url) {
   title = String(title || '').trim(); text = String(text || '').trim(); url = String(url || '').trim();
+  const raw = text;
   if (!isHttpUrl(url)) {
     url = '';
     const m = text.match(/https?:\/\/[^\s<>"]+/);
@@ -764,7 +797,7 @@ function draftFromShare(title, text, url) {
   url = url.replace(/#:~:text=.*$/, '');
   if (text && text !== title) {
     const html = text.split(/\n{2,}/).map(p => '<p>' + escHtml(p).replace(/\n/g, '<br>') + '</p>').join('');
-    return buildDraft({ kind: 'paste', url, title, html });
+    return Object.assign(buildDraft({ kind: 'paste', url, title, html }), { _raw: raw });   // _raw：メールとして保存し直すとき用
   }
   if (!url) return null;
   return buildDraft({ kind: 'link', url, title });
@@ -807,6 +840,218 @@ async function embedImages(html, onProgress) {
   return { html: b.innerHTML, ok: Array.from(got.values()).filter(Boolean).length, total: urls.length };
 }
 function fmtBytes(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB'; }
+
+/* ---------- メール（v1.3） ----------
+   .eml（RFC 5322 / MIME）と、Outlook の「テキスト形式で保存」・貼り付けた文字のヘッダー行（差出人: 件名: …）を読む。
+   バイト列は「1文字 = 1バイト」の文字列（bin）で扱い、charset に合わせて TextDecoder で文字にする。 */
+function bufToBin(buf) {
+  const u = new Uint8Array(buf); let s = '';
+  for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
+  return s;
+}
+function binToBytes(s) { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u; }
+function normCharset(cs) {
+  cs = String(cs || '').trim().toLowerCase().replace(/^["']|["']$/g, '');
+  if (/^(x-)?(sjis|shift[-_]?jis|ms932|cp932|windows-31j|ms_kanji)$/.test(cs)) return 'shift_jis';
+  if (/^(x-)?euc[-_]?jp$/.test(cs)) return 'euc-jp';
+  if (/^iso-2022-jp/.test(cs) || cs === 'jis') return 'iso-2022-jp';
+  if (cs === 'utf8') return 'utf-8';
+  return cs;
+}
+/* charset が分からないときは UTF-8 として正しければ UTF-8、そうでなければ Shift_JIS とみなす */
+function decodeBin(bin, charset) {
+  const bytes = binToBytes(bin), cs = normCharset(charset);
+  if (cs && cs !== 'us-ascii' && cs !== 'ascii') { try { return new TextDecoder(cs).decode(bytes); } catch (e) {} }
+  if (!/[\x80-\xff]/.test(bin)) {
+    if (/\x1b\$[@B]/.test(bin)) { try { return new TextDecoder('iso-2022-jp').decode(bytes); } catch (e) {} }
+    return bin;
+  }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch (e) {}
+  try { return new TextDecoder('shift_jis').decode(bytes); } catch (e) { return new TextDecoder().decode(bytes); }
+}
+function decodeQP(bin) { return bin.replace(/=\r?\n/g, '').replace(/=([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))); }
+function decodeB64(bin) { let t = bin.replace(/[^a-z0-9+/]/gi, ''); if (t.length % 4 === 1) t = t.slice(0, -1); try { return atob(t + '=='.slice(0, (4 - t.length % 4) % 4)); } catch (e) { return ''; } }
+/* RFC 2047（=?charset?B|Q?…?=）。隣り合う同じ charset の語はバイト列をつないでから文字にする（JIS や UTF-8 の途中で切れていても読める） */
+function decodeWords(s) {
+  s = String(s || '');
+  if (/[\x80-\xff]/.test(s)) s = decodeBin(s);   // エンコードされていない 8bit ヘッダー
+  const re = /=\?([^?\s]+)\?([bq])\?([^?\s]*)\?=/gi;
+  const parts = []; let last = 0, m;
+  while ((m = re.exec(s))) {
+    const gap = s.slice(last, m.index);
+    const prev = parts[parts.length - 1];
+    const cs = m[1].replace(/\*.*$/, ''), raw = /b/i.test(m[2]) ? decodeB64(m[3]) : decodeQP(m[3].replace(/_/g, ' '));
+    if (prev && prev.enc && !gap.trim() && normCharset(prev.cs) === normCharset(cs)) prev.bin += raw;
+    else { if (gap && !(prev && prev.enc && !gap.trim())) parts.push({ text: gap }); parts.push({ enc: true, cs, bin: raw }); }
+    last = re.lastIndex;
+  }
+  parts.push({ text: s.slice(last) });
+  return parts.map(p => p.enc ? decodeBin(p.bin, p.cs) : p.text).join('').replace(/\s+/g, ' ').trim();
+}
+function parseHeaderBlock(bin) {
+  const h = {};
+  for (const line of bin.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
+    const m = line.match(/^([!-9;-~]+)\s*:\s?(.*)$/);
+    if (m) (h[m[1].toLowerCase()] = h[m[1].toLowerCase()] || []).push(m[2]);
+  }
+  return h;
+}
+/* "text/html; charset=utf-8; name*=UTF-8''%E8%B3%87…" → { value, params }（RFC 2231 の続き行・文字コード指定にも対応） */
+function parseParams(v) {
+  v = String(v || '');
+  const out = { value: v.split(';')[0].trim().toLowerCase(), params: {} }, ext = {};
+  const re = /;\s*([^=\s;]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/g; let m;
+  while ((m = re.exec(v))) {
+    let k = m[1].toLowerCase(), val = m[2].trim();
+    if (val[0] === '"') val = val.slice(1, -1).replace(/\\(.)/g, '$1');
+    const c = k.match(/^([^*]+)\*(\d+)?(\*)?$/);
+    if (c) { (ext[c[1]] = ext[c[1]] || []).push({ n: +(c[2] || 0), val, enc: !!c[3] || (!c[2] && k.endsWith('*')) }); }
+    else out.params[k] = val;
+  }
+  for (const k in ext) {
+    const segs = ext[k].sort((a, b) => a.n - b.n);
+    let cs = '', bin = '';
+    segs.forEach((s, i) => {
+      let val = s.val;
+      if (s.enc && i === 0) { const mm = val.match(/^([^']*)'[^']*'(.*)$/); if (mm) { cs = mm[1]; val = mm[2]; } }
+      bin += s.enc ? val.replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))) : val;
+    });
+    out.params[k] = decodeBin(bin, cs || 'utf-8');
+  }
+  for (const k in out.params) if (/=\?/.test(out.params[k])) out.params[k] = decodeWords(out.params[k]);
+  return out;
+}
+function parseMimePart(bin, depth) {
+  const sep = bin.search(/\r?\n\r?\n/);
+  const head = sep < 0 ? bin : bin.slice(0, sep), body = sep < 0 ? '' : bin.slice(sep).replace(/^\r?\n\r?\n/, '');
+  const h = parseHeaderBlock(head), first = k => (h[k] || [])[0] || '';
+  const ct = parseParams(first('content-type') || 'text/plain'), cd = parseParams(first('content-disposition'));
+  const part = { headers: h, type: ct.value || 'text/plain', params: ct.params, disp: cd.value, dparams: cd.params,
+    cte: first('content-transfer-encoding').trim().toLowerCase(), cid: first('content-id').trim().replace(/^<|>$/g, ''), body: '', parts: [] };
+  if (/^multipart\//.test(part.type) && part.params.boundary && (depth || 0) < 20) {
+    const bd = part.params.boundary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const close = body.search(new RegExp('(?:^|\\r?\\n)--' + bd + '--'));
+    const pieces = (close < 0 ? body : body.slice(0, close)).split(new RegExp('(?:^|\\r?\\n)--' + bd + '[ \\t]*(?=\\r?\\n|$)'));
+    for (const p of pieces.slice(1)) part.parts.push(parseMimePart(p.replace(/^[ \t]*\r?\n/, ''), (depth || 0) + 1));
+  } else if (part.type === 'message/rfc822' && (depth || 0) < 20) {
+    part.inner = parseMimePart(part.cte === 'base64' ? decodeB64(body) : body, (depth || 0) + 1);
+  } else {
+    part.body = part.cte === 'base64' ? decodeB64(body) : part.cte === 'quoted-printable' ? decodeQP(body) : body;
+  }
+  return part;
+}
+function mimeName(p) { return p.dparams.filename || p.params.name || (p.inner ? decodeWords((p.inner.headers.subject || [''])[0]) + '.eml' : ''); }
+function isAttachment(p) { return p.disp === 'attachment' || (!!mimeName(p) && !/^text\/(plain|html)$/.test(p.type) && !p.cid) || p.type === 'message/rfc822'; }
+/* 本文：alternative は HTML を優先。mixed などは添付以外の本文をつなぐ */
+function mimeBody(p) {
+  if (p.parts.length) {
+    if (p.type === 'multipart/alternative') {
+      const bodies = p.parts.map(mimeBody).filter(Boolean);
+      return bodies.filter(b => b.html).pop() || bodies.pop() || null;
+    }
+    const list = (p.type === 'multipart/related' ? p.parts.slice(0, 1) : p.parts).filter(x => !isAttachment(x)).map(mimeBody).filter(Boolean);
+    if (!list.length) return null;
+    if (list.length === 1) return list[0];
+    return { html: list.map(b => b.html || textToHtml(b.text)).join('<hr>') };
+  }
+  if (isAttachment(p)) return null;
+  if (p.type === 'text/html') return { html: decodeBin(p.body, p.params.charset) };
+  if (p.type === 'text/plain') {
+    let t = decodeBin(p.body, p.params.charset);
+    if (/^flowed$/i.test(p.params.format || '')) t = t.replace(/ \r?\n/g, ' ');
+    return { text: t };
+  }
+  return null;
+}
+function mimeLeaves(p, out) { out = out || []; if (p.parts.length) p.parts.forEach(x => mimeLeaves(x, out)); else out.push(p); return out; }
+/* 本文の文字 → HTML（段落・改行・URL のリンク化） */
+function textToHtml(t) {
+  return String(t || '').replace(/\r\n?/g, '\n').trim().split(/\n{2,}/).map(p => '<p>' + escHtml(p).replace(/https?:\/\/[^\s<>"'）」]+/g, u => '<a href="' + u + '">' + u + '</a>').replace(/\n/g, '<br>') + '</p>').join('');
+}
+/* "山田 太郎 <yamada@example.jp>" → { name, addr } */
+function splitAddr(s) {
+  s = String(s || '').trim();
+  const m = s.match(/^(.*?)\s*<([^<>]+)>\s*$/);
+  if (m) return { name: m[1].replace(/^["']|["']$/g, '').trim(), addr: m[2].trim() };
+  const a = s.match(/[^\s<>"',;()]+@[^\s<>"',;()]+/);
+  return { name: a ? s.replace(a[0], '').replace(/[()"]/g, '').trim() : s, addr: a ? a[0] : '' };
+}
+function fromName(s) { const a = splitAddr(s); return a.name || a.addr || String(s || ''); }
+/* 日時の文字列 → ISO。RFC 5322 形式、「2026年11月30日 月曜日 17:45」「2026/11/30 17:45」など。読めなければ '' */
+function parseMailDate(s) {
+  s = String(s || '').trim();
+  if (!s) return '';
+  const j = s.match(/(\d{4})\s*[年\/.-]\s*(\d{1,2})\s*[月\/.-]\s*(\d{1,2})\s*日?(?:[^\d]*?(午前|午後|AM|PM)?\s*(\d{1,2})[:：時](\d{2}))?/i);
+  if (j) {
+    let hh = +(j[5] || 0);
+    if (/午後|PM/i.test(j[4] || '') && hh < 12) hh += 12;
+    if (/午前|AM/i.test(j[4] || '') && hh === 12) hh = 0;
+    const d = new Date(+j[1], +j[2] - 1, +j[3], hh, +(j[6] || 0));
+    return isNaN(d) ? '' : d.toISOString();
+  }
+  const d = new Date(s.replace(/\([^)]*\)\s*$/, '').trim());
+  return isNaN(d) ? '' : d.toISOString();
+}
+/* .eml → メールの下書き素材（画像の cid は data URL にする） */
+async function parseEml(buf) {
+  const root = parseMimePart(typeof buf === 'string' ? buf : bufToBin(buf), 0), h = k => decodeWords((root.headers[k] || [''])[0]);
+  const body = mimeBody(root) || { text: '' };
+  let html = body.html != null ? body.html : textToHtml(body.text);
+  const leaves = mimeLeaves(root), used = new Set();
+  for (const p of leaves) {
+    if (!p.cid || !/^image\//.test(p.type)) continue;
+    const ref = new RegExp('cid:' + p.cid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    if (!ref.test(html)) continue;
+    let d = '';
+    try { d = await shrinkImage(new Blob([binToBytes(p.body)], { type: p.type })); } catch (e) {}
+    if (/^data:image\/(png|jpeg|gif|webp);base64,/.test(d)) { html = html.replace(ref, d); used.add(p); }
+  }
+  const attachments = leaves.filter(p => !used.has(p) && (isAttachment(p) || /^image\//.test(p.type)))
+    .map(p => ({ name: mimeName(p) || '(名前なし)', type: p.type, size: p.body.length }));
+  return { subject: h('subject'), from: h('from'), to: h('to'), cc: h('cc'), date: parseMailDate(h('date')) || h('date'),
+    messageId: h('message-id').replace(/^<|>$/g, ''), html, attachments };
+}
+/* 文字の先頭にあるヘッダー行（Outlook のテキスト保存・コピー、他のメールソフトの転送形式）を読む */
+const MAIL_HEAD = [
+  ['from', /^(from|差出人|送信者|送信元)$/i], ['date', /^(date|sent|送信日時|日付|日時|受信日時)$/i], ['to', /^(to|宛先|受信者)$/i],
+  ['cc', /^(cc)$/i], ['subject', /^(subject|件名|タイトル)$/i], ['skip', /^(bcc|importance|重要度|添付ファイル|attachments|添付)$/i]];
+function mailFromText(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  let i = 0; while (i < lines.length && !lines[i].trim()) i++;
+  const r = { from: '', to: '', cc: '', date: '', subject: '' }; let hit = 0;
+  for (; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*([^:：\t]{1,12}?)\s*[:：]\s*(.*)$/);
+    const k = m && (MAIL_HEAD.find(([, re]) => re.test(m[1].trim())) || [])[0];
+    if (!k) break;
+    if (k !== 'skip' && !r[k]) { r[k] = m[2].trim(); hit++; }
+  }
+  const detected = hit >= 2 && !!(r.from || r.subject);
+  return Object.assign(r, { detected, body: detected ? lines.slice(i).join('\n').replace(/^\s*\n/, '') : String(text || ''),
+    date: detected ? (parseMailDate(r.date) || r.date) : '' });
+}
+/* メールの下書き。src: { subject, from, to, cc, date, html, messageId, attachments } */
+function buildMailDraft(src) {
+  const d = buildDraft({ kind: 'mail', html: src.html || '', title: src.subject || '' });
+  if (!src.subject) d.title = (d.text.split('\n')[0] || '（件名なし）').slice(0, 80);
+  return Object.assign(d, { site: '', mailFrom: String(src.from || '').slice(0, 500), mailTo: String(src.to || '').slice(0, 2000),
+    mailCc: String(src.cc || '').slice(0, 2000), mailDate: String(src.date || '').slice(0, 60), messageId: String(src.messageId || '').slice(0, 300),
+    attachments: Array.isArray(src.attachments) ? src.attachments.slice(0, 100) : [] });
+}
+/* ファイル（.eml / .txt）→ メールの下書き */
+async function draftFromMailFile(name, buf) {
+  if (/\.msg$/i.test(name)) throw new Error('.msg（Outlook 形式）は読めません。Outlook で「名前を付けて保存」→「テキストのみ」で保存したファイルか、.eml を使ってください');
+  const bin = bufToBin(buf);
+  if (/\.eml$/i.test(name) || (/^[!-9;-~]+:/.test(bin) && /^(received|return-path|message-id|mime-version|content-type):/im.test(bin.slice(0, 8000)))) {
+    return buildMailDraft(await parseEml(bin));
+  }
+  const u = binToBytes(bin);
+  let text;
+  if (u[0] === 0xff && u[1] === 0xfe) text = new TextDecoder('utf-16le').decode(u.subarray(2));
+  else if (u[0] === 0xfe && u[1] === 0xff) text = new TextDecoder('utf-16be').decode(u.subarray(2));
+  else text = decodeBin(bin).replace(/^﻿/, '');
+  const mt = mailFromText(text);
+  return buildMailDraft({ subject: mt.subject || name.replace(/\.[^.]+$/, ''), from: mt.from, to: mt.to, cc: mt.cc, date: mt.date, html: textToHtml(mt.body) });
+}
 
 /* ---------- 汎用 ---------- */
 function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch])); }
@@ -873,10 +1118,26 @@ function dbDelete(id) {
 let clips = [], currentId = null, pending = null, pushedReader = false, persistAsked = false;
 const hayCache = new WeakMap();
 const $ = s => document.querySelector(s);
-const META_KEYS = ['id','kind','url','canonical','title','site','author','published','excerpt','image','text','chars','images','tags','memo','createdAt','updatedAt','order'];
+const META_KEYS = ['id','kind','url','canonical','title','site','author','published','excerpt','image','text','chars','images','tags','memo','createdAt','updatedAt','order',
+  'mailFrom','mailTo','mailCc','mailDate','messageId','attachments','tab'];
 function pickMeta(o) { const m = {}; for (const k of META_KEYS) m[k] = o[k]; m.tags = Array.isArray(m.tags) ? m.tags : []; m.memo = m.memo || ''; return m; }
 const isDivider = c => c.kind === 'divider';
 function realClips() { return clips.filter(c => !isDivider(c)); }
+/* タブ（v1.3）：'web' = Webページ、'mail' = メール */
+let curTab = 'web';
+function catOf(c) { return c.kind === 'mail' || (isDivider(c) && c.tab === 'mail') ? 'mail' : 'web'; }
+function tabClips() { return realClips().filter(c => catOf(c) === curTab); }
+function setTab(t) {
+  curTab = t === 'mail' ? 'mail' : 'web';
+  try { localStorage.setItem(LS_TAB, curTab); } catch (e) {}
+  const mail = curTab === 'mail';
+  document.querySelectorAll('.tabs .tab').forEach(b => { b.classList.toggle('on', b.dataset.tab === curTab); b.setAttribute('aria-selected', String(b.dataset.tab === curTab)); });
+  $('#q').placeholder = mail ? '検索（件名・本文・差出人・宛先・メモ／#タグ）' : '検索（タイトル・本文・URL・メモ／#タグ）';
+  const o = $('#fSort').options;
+  for (const op of o) op.textContent = ({ new: mail ? '日時（新しい順）' : '保存日（新しい順）', old: mail ? '日時（古い順）' : '保存日（古い順）', title: mail ? '件名順' : 'タイトル順',
+    site: mail ? '差出人順' : 'サイト順', manual: '手動（並べ替え・仕切り）' })[op.value];
+  renderSites(); renderTagFilter(); renderList();
+}
 function hasOrder(c) { return typeof c.order === 'number' && isFinite(c.order); }
 function topOrder() { const o = clips.filter(hasOrder).map(c => c.order); return o.length ? Math.min(...o) - 1 : 0; }
 /* order が無い記事（v1.1 以前のデータ・古いバックアップ）に、保存日の新しい順で番号を付ける */
@@ -1040,7 +1301,8 @@ function openDivider(c) {
   const save = async () => {
     const now = new Date().toISOString();
     const meta = c ? pickMeta(Object.assign({}, c, { title: inp.value.trim(), updatedAt: now }))
-      : pickMeta({ id: uid(), kind: 'divider', title: inp.value.trim(), url: '', text: '', chars: 0, images: 0, tags: [], memo: '', createdAt: now, updatedAt: now, order: topOrder() });
+      : pickMeta({ id: uid(), kind: 'divider', title: inp.value.trim(), url: '', text: '', chars: 0, images: 0, tags: [], memo: '', createdAt: now, updatedAt: now, order: topOrder(),
+        tab: curTab === 'mail' ? 'mail' : undefined });
     await dbPutMany([{ meta, html: '' }]);
     clips = clips.filter(x => x.id !== meta.id).concat([meta]);
     closeModal(); renderList();
@@ -1058,7 +1320,7 @@ function openDivider(c) {
 /* ---------- 一覧 ---------- */
 function hay(c) {
   let h = hayCache.get(c);
-  if (!h) { h = [c.title, c.url, c.site, c.memo, (c.tags || []).join(' '), c.author, c.text].join('\n').toLowerCase(); hayCache.set(c, h); }
+  if (!h) { h = [c.title, c.url, c.site, c.memo, (c.tags || []).join(' '), c.author, c.mailFrom, c.mailTo, c.mailCc, c.text].join('\n').toLowerCase(); hayCache.set(c, h); }
   return h;
 }
 function isFiltering() { return !!($('#q').value.trim() || $('#fSite').value || $('#fTag').value); }
@@ -1068,7 +1330,7 @@ function filteredClips(withDividers = true) {
   const toks = $('#q').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const site = $('#fSite').value, tag = $('#fTag').value;
   const a = clips.filter(c => {
-    if (isDivider(c)) return false;
+    if (isDivider(c) || catOf(c) !== curTab) return false;
     if (site && siteKey(c) !== site) return false;
     if (tag && !(c.tags || []).includes(tag)) return false;
     for (const t of toks) {
@@ -1080,28 +1342,35 @@ function filteredClips(withDividers = true) {
   const s = $('#fSort').value;
   const cmpTitle = (x, y) => String(x.title).localeCompare(String(y.title), 'ja');
   const cmpOrder = (x, y) => ((hasOrder(x) ? x.order : 0) - (hasOrder(y) ? y.order : 0)) || String(y.createdAt).localeCompare(String(x.createdAt));
-  if (s === 'manual') return (withDividers && !isFiltering() ? clips.slice() : a).sort(cmpOrder);
-  if (s === 'old') a.sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt)));
+  const dk = c => mailDateIso(c) || String(c.createdAt);   // メールは送信日時、Webページは保存日
+  if (s === 'manual') return (withDividers && !isFiltering() ? clips.filter(c => catOf(c) === curTab) : a).sort(cmpOrder);
+  if (s === 'old') a.sort((x, y) => dk(x).localeCompare(dk(y)));
   else if (s === 'title') a.sort(cmpTitle);
-  else if (s === 'site') a.sort((x, y) => siteKey(x).localeCompare(siteKey(y)) || String(y.createdAt).localeCompare(String(x.createdAt)));
-  else a.sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)));
+  else if (s === 'site') a.sort((x, y) => siteKey(x).localeCompare(siteKey(y)) || dk(y).localeCompare(dk(x)));
+  else a.sort((x, y) => dk(y).localeCompare(dk(x)));
   return a;
 }
 function renderSites() {
-  const sel = $('#fSite'), cur = sel.value, cnt = new Map();
-  for (const c of realClips()) { const k = siteKey(c); cnt.set(k, (cnt.get(k) || 0) + 1); }
+  const sel = $('#fSite'), cur = sel.value, cnt = new Map(), label = new Map(), list = tabClips(), mail = curTab === 'mail';
+  for (const c of list) {
+    const k = siteKey(c); cnt.set(k, (cnt.get(k) || 0) + 1);
+    if (mail && !label.has(k)) { const a = splitAddr(c.mailFrom); label.set(k, a.name && a.addr ? a.name + ' <' + a.addr + '>' : k); }
+  }
   const keys = Array.from(cnt.keys()).sort();
-  sel.innerHTML = '<option value="">すべてのサイト（' + realClips().length + '）</option>' +
-    keys.map(k => '<option value="' + escHtml(k) + '">' + escHtml(k) + '（' + cnt.get(k) + '）</option>').join('');
+  sel.innerHTML = '<option value="">' + (mail ? 'すべての差出人' : 'すべてのサイト') + '（' + list.length + '）</option>' +
+    keys.map(k => '<option value="' + escHtml(k) + '">' + escHtml(label.get(k) || k) + '（' + cnt.get(k) + '）</option>').join('');
   sel.value = keys.includes(cur) ? cur : '';
 }
 function renderTagFilter() {
-  const sel = $('#fTag'), cur = sel.value, tg = allTags();
+  const sel = $('#fTag'), cur = sel.value, m = new Map();
+  for (const c of tabClips()) for (const t of c.tags || []) m.set(t, (m.get(t) || 0) + 1);
+  const tg = Array.from(m.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja'));
   sel.innerHTML = '<option value="">すべてのタグ</option>' + tg.map(([t, n]) => '<option value="' + escHtml(t) + '">#' + escHtml(t) + '（' + n + '）</option>').join('');
   sel.value = tg.some(([t]) => t === cur) ? cur : '';
 }
 function renderList() {
-  const a = filteredClips(), total = realClips().length, n = a.filter(c => !isDivider(c)).length;
+  const a = filteredClips(), total = tabClips().length, n = a.filter(c => !isDivider(c)).length;
+  for (const t of ['web', 'mail']) { const k = realClips().filter(c => catOf(c) === t).length; $('#tabN' + t).textContent = k ? k : ''; }
   const manual = $('#fSort').value === 'manual', drag = isDragMode();
   $('#count').textContent = (n === total ? total + ' 件' : n + ' / ' + total + ' 件') + (manual && !drag ? '（絞り込み中は並べ替え・仕切りを表示しません）' : '');
   $('#btnDivider').hidden = !manual;
@@ -1110,7 +1379,9 @@ function renderList() {
   const handle = drag ? '<span class="handle" title="ドラッグで並べ替え">⋮⋮</span>' : '';
   $('#list').innerHTML = a.map(c => {
     if (isDivider(c)) return '<li data-id="' + c.id + '" class="divider">' + handle + '<span class="dvT">' + escHtml(c.title) + '</span></li>';
-    const meta = [escHtml(c.site || siteKey(c)), fmtDate(c.createdAt, false), c.kind === 'link' ? '' : '約' + (c.chars || 0).toLocaleString() + '字'].filter(Boolean).join(' · ');
+    const meta = (c.kind === 'mail' ? [escHtml(fromName(c.mailFrom) || '(差出人なし)'), fmtDate(mailDateIso(c) || c.createdAt, false),
+        (c.attachments || []).length ? '添付' + c.attachments.length : '', '約' + (c.chars || 0).toLocaleString() + '字']
+      : [escHtml(c.site || siteKey(c)), fmtDate(c.createdAt, false), c.kind === 'link' ? '' : '約' + (c.chars || 0).toLocaleString() + '字']).filter(Boolean).join(' · ');
     return '<li data-id="' + c.id + '" class="' + (c.id === currentId ? 'on' : '') + '">' + handle +
       '<div class="t">' + (c.kind === 'link' ? '<span class="kind link">リンク</span>' : '') + escHtml(c.title) + '</div>' +
       '<div class="m">' + meta + '</div>' +
@@ -1119,7 +1390,8 @@ function renderList() {
       '</li>';
   }).join('');
   const em = $('#empty');
-  if (!total) { em.hidden = false; em.innerHTML = 'まだ保存した記事はありません。<br>「＋ 取込」から貼り付けるか、「ブックマークレット」を登録して使ってください。'; }
+  if (!total) { em.hidden = false; em.innerHTML = curTab === 'mail' ? 'まだ保存したメールはありません。<br>「＋ 取込」でメールファイル（.eml・.txt）を開くか、メールの本文をコピーして貼り付けてください。'
+    : 'まだ保存した記事はありません。<br>「＋ 取込」から貼り付けるか、「ブックマークレット」を登録して使ってください。'; }
   else if (!n) { em.hidden = false; em.textContent = '条件に合う記事はありません。'; }
   else em.hidden = true;
 }
@@ -1131,6 +1403,8 @@ function renderWelcome() {
     '<li>保存したい記事のページでブックマークレットを実行し、「コピー」を押します（「アプリへ送る」が出ていれば、それでも取り込めます）。</li>' +
     '<li>WebClip の「＋ 取込」を開いて貼り付け、内容を確認して「保存」します。</li></ol>' +
     '<p class="note">ブックマークレットを使わず、記事ページを全選択してコピーし、そのまま貼り付けても取り込めます。URL だけを貼り付けると「リンクのみ」で保存できます。</p>' +
+    '<p class="note">メールは「メール」タブに保存します。「＋ 取込」でメールファイル（.eml、Outlook のテキスト保存 .txt）を開くか、本文をコピーして貼り付けてください。' +
+    'Android ではメールアプリで本文を選択して「共有」→ WebClip でも取り込めます。</p>' +
     '<p class="note">データはこのブラウザの中に保存されます。端末の移行や万一に備えて、ときどき「バックアップ」から JSON を書き出してください。</p></div>';
 }
 function decorateBody(el) {
@@ -1145,16 +1419,18 @@ async function openClip(id, push = true) {
   let html = '';
   try { html = await dbGetBody(id); } catch (e) { toast('本文を読み込めませんでした'); }
   if (currentId !== id) return;
-  const hasUrl = isHttpUrl(c.url), ist = imageStats(html);
-  const meta = [c.site || siteKey(c), c.author, c.published ? '公開 ' + fmtDate(c.published, false) : '',
+  const hasUrl = isHttpUrl(c.url), ist = imageStats(html), mail = c.kind === 'mail';
+  const meta = [mail ? '' : c.site || siteKey(c), c.author, c.published ? '公開 ' + fmtDate(c.published, false) : '',
     ist.total ? '画像 ' + ist.total + '枚（端末に保存 ' + ist.saved + '・URL 参照 ' + ist.remote + '）' : ''].filter(Boolean).map(escHtml).join(' · ');
   $('#reader').innerHTML = '<article class="rd">' +
-    '<div class="kindRow"><span class="kind' + (c.kind === 'link' ? ' link' : '') + '">' + escHtml(KIND_LABEL[c.kind] || c.kind) + '</span>保存 ' + fmtDate(c.createdAt) +
+    '<div class="kindRow"><span class="kind' + (c.kind === 'link' ? ' link' : mail ? ' mail' : '') + '">' + escHtml(KIND_LABEL[c.kind] || c.kind) + '</span>保存 ' + fmtDate(c.createdAt) +
       (c.updatedAt && c.updatedAt !== c.createdAt ? '（更新 ' + fmtDate(c.updatedAt) + '）' : '') + '</div>' +
     '<h1 class="ttl">' + escHtml(c.title) + '</h1>' +
     (meta ? '<div class="metaRow">' + meta + '</div>' : '') +
+    (mail ? '<div class="mailHead">' + mailHeadLines(c).map(([k, v]) => '<div><b>' + k + '</b>' + escHtml(v) + '</div>').join('') +
+      ((c.attachments || []).length ? '<div class="note">添付ファイルは名前だけを記録しています（中身は保存していません）。</div>' : '') + '</div>' :
     '<div class="linkRow">' + (hasUrl ? '<a class="url" href="' + escHtml(c.url) + '" target="_blank" rel="noopener noreferrer">' + escHtml(c.url) + '</a>' : '<span class="note">URL が登録されていません（「編集」で追加できます）</span>') +
-      '<div class="lbtns">' + (hasUrl ? '<button class="sm" data-act="open">元ページを開く</button><button class="sm" data-act="copyurl">リンクをコピー</button><button class="sm" data-act="copymdlink">Markdownリンクをコピー</button>' : '') + '</div></div>' +
+      '<div class="lbtns">' + (hasUrl ? '<button class="sm" data-act="open">元ページを開く</button><button class="sm" data-act="copyurl">リンクをコピー</button><button class="sm" data-act="copymdlink">Markdownリンクをコピー</button>' : '') + '</div></div>') +
     '<div class="tagRow">' + (c.tags || []).map(t => '<span class="tag" data-tag="' + escHtml(t) + '">#' + escHtml(t) + '</span>').join('') +
       '<button class="sm" data-act="edit">' + ((c.tags || []).length ? 'タグ編集' : '＋ タグ') + '</button></div>' +
     (c.memo ? '<div class="memo">' + escHtml(c.memo) + '</div>' : '') +
@@ -1218,6 +1494,7 @@ function setFs(v) { v = Math.max(12, Math.min(24, v)); try { localStorage.setIte
 
 /* ---------- 編集 ---------- */
 function openEdit(c) {
+  if (c.kind === 'mail') { openMailEdit(c); return; }
   const m = openModal('<h2>編集</h2>' +
     '<label class="fld"><span>タイトル</span><input type="text" id="eTitle"></label>' +
     '<label class="fld"><span>URL</span><input type="url" id="eUrl" placeholder="https://..."></label>' +
@@ -1255,14 +1532,51 @@ function openEdit(c) {
   };
 }
 
+function mailFieldsHtml(p) {
+  return '<label class="fld"><span>件名</span><input type="text" id="' + p + 'Title"></label>' +
+    '<div class="grid2"><label class="fld"><span>差出人</span><input type="text" id="' + p + 'From" placeholder="名前 <address@example.jp>"></label>' +
+    '<label class="fld"><span>日時</span><input type="text" id="' + p + 'Date" placeholder="2026/12/01 09:30"></label>' +
+    '<label class="fld"><span>宛先</span><input type="text" id="' + p + 'To"></label>' +
+    '<label class="fld"><span>CC</span><input type="text" id="' + p + 'Cc"></label></div>';
+}
+function fillMailFields(root, p, d) {
+  root.querySelector('#' + p + 'Title').value = d.title || ''; root.querySelector('#' + p + 'From').value = d.mailFrom || '';
+  root.querySelector('#' + p + 'To').value = d.mailTo || ''; root.querySelector('#' + p + 'Cc').value = d.mailCc || '';
+  root.querySelector('#' + p + 'Date').value = mailDateIso(d) ? fmtDate(d.mailDate) : (d.mailDate || '');
+}
+function readMailFields(root, p) {
+  const v = k => root.querySelector('#' + p + k).value.trim(), dt = v('Date');
+  return { title: v('Title'), mailFrom: v('From'), mailTo: v('To'), mailCc: v('Cc'), mailDate: parseMailDate(dt) || dt };
+}
+function openMailEdit(c) {
+  const m = openModal('<h2>編集（メール）</h2>' + mailFieldsHtml('e') +
+    '<div class="fld"><span>タグ</span><div id="eTagBox"></div></div>' +
+    '<label class="fld"><span>メモ</span><textarea id="eMemo" rows="4"></textarea></label>' +
+    '<div class="modalBtns"><button id="eCancel">キャンセル</button><button id="eSave" class="primary">保存</button></div>');
+  fillMailFields(m, 'e', c);
+  const tagEd = mountTagEditor(m.querySelector('#eTagBox'), c.tags, 'e');
+  m.querySelector('#eMemo').value = c.memo || '';
+  m.querySelector('#eCancel').onclick = closeModal;
+  m.querySelector('#eSave').onclick = async () => {
+    const f = readMailFields(m, 'e');
+    const nc = pickMeta(Object.assign({}, c, f, { title: f.title || c.title, tags: tagEd.get(), memo: m.querySelector('#eMemo').value, updatedAt: new Date().toISOString() }));
+    await dbPutMeta(nc);
+    clips = clips.map(x => x.id === c.id ? nc : x);
+    closeModal(); renderSites(); renderTagFilter(); renderList(); openClip(nc.id, false);
+    toast('保存しました');
+  };
+}
+
 /* ---------- 取込 ---------- */
 function openImport() {
   if (!$('#modalWrap').hidden && $('#pasteBox')) return $('#modal');
   const m = openModal('<h2>取込</h2>' +
-    '<p class="note">ブックマークレットで「コピー」した内容、または記事ページを全選択してコピーした内容を貼り付けてください。URL だけを貼り付けると「リンクのみ」で保存できます。</p>' +
+    '<p class="note">ブックマークレットで「コピー」した内容、または記事ページを全選択してコピーした内容を貼り付けてください。URL だけを貼り付けると「リンクのみ」で保存できます。' +
+    'メールは本文をコピーして貼り付けるか、メールファイル（.eml、Outlook のテキスト保存 .txt）を開いてください。</p>' +
     '<textarea id="pasteBox" placeholder="ここに貼り付け（Ctrl+V／長押し→ペースト）"></textarea>' +
     '<div class="fldRow" style="margin-top:6px;align-items:center;flex-wrap:wrap"><button id="btnReadClip">クリップボードから読込</button>' +
-    '<span class="note">ブラウザが許可を求めることがあります</span></div>' +
+    '<button id="btnMailFile">メールファイルを開く</button>' +
+    '<span class="note">ブラウザが許可を求めることがあります。ファイルはここへドラッグしても開けます</span></div>' +
     '<div id="pv"></div>' +
     '<div class="modalBtns"><button id="iCancel">閉じる</button><button id="iSave" class="primary" disabled>保存</button></div>');
   const box = m.querySelector('#pasteBox');
@@ -1275,10 +1589,24 @@ function openImport() {
   let tm = null;   // キーボードの候補などから入力された場合（paste イベントが来ない場合）
   box.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => { const v = box.value; if (v.trim()) { box.value = ''; applyPaste('', v); } }, 400); });
   m.querySelector('#btnReadClip').onclick = readClipboard;
+  m.querySelector('#btnMailFile').onclick = () => $('#mailIn').click();
   m.querySelector('#iCancel').onclick = closeModal;
   m.querySelector('#iSave').onclick = savePending;
   if (!isNarrow()) setTimeout(() => { if (!pending && (!document.activeElement || document.activeElement === document.body)) box.focus(); }, 50);
   return m;
+}
+/* メールファイル（.eml / .txt）を読み込んで確認画面へ */
+async function loadMailFile(f) {
+  if (!f) return;
+  if (!/\.(eml|txt|msg)$/i.test(f.name || '') && !/^(text|message)\//.test(f.type || '')) { toast('メールファイル（.eml・.txt）を選んでください', 4000); return; }
+  if (f.size > 50 * 1048576) { toast('ファイルが大きすぎます（50MB まで）', 4000); return; }
+  openImport();
+  let d;
+  try { d = await draftFromMailFile(f.name || '', await f.arrayBuffer()); }
+  catch (e) { toast(e && e.message || 'メールファイルを読み込めませんでした', 7000); return; }
+  if ($('#modalWrap').hidden || !$('#pasteBox')) return;
+  pending = d; renderPending();
+  toast('メールを読み込みました。確認して保存してください', 3000);
 }
 async function readClipboard() {
   try {
@@ -1297,17 +1625,35 @@ async function readClipboard() {
 }
 const OLD_BM_MSG = 'ブックマークレットが古い版です。登録し直すと画像も保存できるようになります';
 function oldBookmarklet(p) { const v = String(p && p.v || '0').split('.').map(Number); return (v[0] || 0) < 1 || ((v[0] || 0) === 1 && (v[1] || 0) < 2); }
+/* 貼り付け・共有の下書き ⇔ メールの下書き。_raw（元の文字）があれば、そこからヘッダー行を読み直す */
+function toMailDraft(d) {
+  const raw = d._raw != null ? d._raw : d.text, mt = mailFromText(raw);
+  const html = d._raw != null && !d._rich ? textToHtml(mt.body) : d.html;
+  return Object.assign(buildMailDraft({ subject: mt.subject, from: mt.from, to: mt.to, cc: mt.cc, date: mt.date, html }),
+    { tags: d.tags || [], memo: d.memo || '', _raw: d._raw, _rich: d._rich, _url: d.url || d._url || '' });
+}
+function toWebDraft(d) {
+  const html = d._raw != null && !d._rich ? textToHtml(d._raw) : d.html;
+  const w = buildDraft({ kind: 'paste', html, url: d._url || '' });
+  return Object.assign(w, { tags: d.tags || [], memo: d.memo || '', _raw: d._raw, _rich: d._rich });
+}
 function applyPaste(html, text) {
   const r = interpretPaste(html, text);
   if (r.type === 'error') { toast(r.message, 4000); return; }
   if (r.type === 'payload') { const m = String(text).match(/^\s*WEBCLIP:v1\s*([\s\S]*)$/); try { if (oldBookmarklet(JSON.parse(m[1]))) toast(OLD_BM_MSG, 5000); } catch (e) {} }
   if (r.type === 'url') {
-    if (pending && pending.kind !== 'link' && !pending.url) { syncPendingFromForm(); if (pending.url) return; pending.url = r.url; pending.site = pending.site || hostOf(r.url); renderPending(); toast('URL を設定しました'); return; }
+    if (pending && pending.kind !== 'link' && pending.kind !== 'mail' && !pending.url) { syncPendingFromForm(); if (pending.url) return; pending.url = r.url; pending.site = pending.site || hostOf(r.url); renderPending(); toast('URL を設定しました'); return; }
     pending = buildDraft({ kind: 'link', url: r.url, title: '' });
     pending.title = r.url;
   } else {
     const keepUrl = pending && pending.kind === 'link' && r.type !== 'payload' ? pending.url : '';
     pending = r.draft;
+    if (r.type === 'html' || r.type === 'text') {
+      pending._raw = String(text || ''); pending._rich = r.type === 'html';
+      if (!pending._raw.trim()) pending._raw = pending.text;
+      // メールのヘッダー行（差出人: 件名: …）がある、またはメールタブを開いているときはメールとして扱う
+      if (!keepUrl && (curTab === 'mail' || mailFromText(pending._raw).detected)) pending = toMailDraft(pending);
+    }
     if (keepUrl && !pending.url) { pending.url = keepUrl; pending.site = hostOf(keepUrl); }
   }
   renderPending();
@@ -1317,8 +1663,12 @@ let pendingTagEd = null;
 function syncPendingFromForm() {
   const m = $('#modal');
   if (!pending || !m.querySelector('#pTitle')) return;
-  pending.title = m.querySelector('#pTitle').value; pending.url = m.querySelector('#pUrl').value.trim();
-  pending.site = m.querySelector('#pSite').value; pending.memo = m.querySelector('#pMemo').value;
+  if (pending.kind === 'mail') Object.assign(pending, readMailFields(m, 'p'));
+  else {
+    pending.title = m.querySelector('#pTitle').value; pending.url = m.querySelector('#pUrl').value.trim();
+    pending.site = m.querySelector('#pSite').value;
+  }
+  pending.memo = m.querySelector('#pMemo').value;
   if (pendingTagEd) pending.tags = pendingTagEd.get();
 }
 function renderPending() {
@@ -1326,21 +1676,26 @@ function renderPending() {
   if (!pv) return;
   const d = pending;
   if (!d) { pv.innerHTML = ''; m.querySelector('#iSave').disabled = true; return; }
-  const ist = d.kind === 'link' ? null : imageStats(d.html);
+  const mail = d.kind === 'mail', ist = d.kind === 'link' ? null : imageStats(d.html);
   const info = d.kind === 'link' ? 'リンクのみ（本文なし）'
     : (KIND_LABEL[d.kind] || d.kind) + '・約' + d.chars.toLocaleString() + '字・画像' + ist.total + '枚' +
-      (ist.total ? '（端末に保存 ' + ist.saved + '・URL 参照 ' + ist.remote + '）' : '') + '・約' + fmtBytes(d.html.length);
+      (ist.total ? '（端末に保存 ' + ist.saved + '・URL 参照 ' + ist.remote + '）' : '') + (mail && d.attachments.length ? '・添付' + d.attachments.length + '件' : '') + '・約' + fmtBytes(d.html.length);
+  const canSwitch = d.kind === 'paste' || (mail && d._raw != null);
   pv.innerHTML = '<h3>内容の確認</h3>' +
-    '<div class="infoBox">' + escHtml(info) + (ist && ist.remote ? ' <button class="sm" id="pEmbed">残りの画像を取得</button>' : '') + '</div>' +
-    '<label class="fld"><span>タイトル</span><input type="text" id="pTitle"></label>' +
-    '<label class="fld"><span>URL' + (d.kind === 'paste' ? '（貼り付けでは自動で入らないので、必要なら入力してください）' : '') + '</span><input type="url" id="pUrl" placeholder="https://..."></label>' +
-    '<div id="pWarn"></div>' +
-    '<label class="fld"><span>サイト名</span><input type="text" id="pSite"></label>' +
+    '<div class="infoBox">' + escHtml(info) + (ist && ist.remote ? ' <button class="sm" id="pEmbed">残りの画像を取得</button>' : '') +
+      (canSwitch ? ' <button class="sm" id="pKind">' + (mail ? 'Webページとして保存する' : 'メールとして保存する') + '</button>' : '') + '</div>' +
+    (mail ? mailFieldsHtml('p') +
+      (d.attachments.length ? '<p class="note">添付：' + escHtml(d.attachments.map(a => a.name + (a.size ? '（' + fmtBytes(a.size) + '）' : '')).join('、')) + '<br>添付ファイルは名前だけを記録します（中身は保存しません）。</p>' : '') +
+      '<div id="pWarn"></div>'
+    : '<label class="fld"><span>タイトル</span><input type="text" id="pTitle"></label>' +
+      '<label class="fld"><span>URL' + (d.kind === 'paste' ? '（貼り付けでは自動で入らないので、必要なら入力してください）' : '') + '</span><input type="url" id="pUrl" placeholder="https://..."></label>' +
+      '<div id="pWarn"></div>' +
+      '<label class="fld"><span>サイト名</span><input type="text" id="pSite"></label>') +
     '<div class="fld"><span>タグ</span><div id="pTagBox"></div></div>' +
     '<label class="fld"><span>メモ</span><textarea id="pMemo" rows="2"></textarea></label>' +
     (d.kind === 'link' ? '' : '<div class="pvBody" id="pvBody"></div>');
-  pv.querySelector('#pTitle').value = d.title; pv.querySelector('#pUrl').value = d.url;
-  pv.querySelector('#pSite').value = d.site;
+  if (mail) fillMailFields(pv, 'p', d);
+  else { pv.querySelector('#pTitle').value = d.title; pv.querySelector('#pUrl').value = d.url; pv.querySelector('#pSite').value = d.site; }
   pendingTagEd = mountTagEditor(pv.querySelector('#pTagBox'), d.tags, 'p');
   if (pv.querySelector('#pEmbed')) pv.querySelector('#pEmbed').onclick = async e => {
     const b = e.target; b.disabled = true;
@@ -1351,37 +1706,51 @@ function renderPending() {
     renderPending();
     toast(r.ok + ' / ' + r.total + ' 枚を取得しました' + (r.ok < r.total ? '（残りはサイトの制限で取得できません）' : ''), 4000);
   };
+  if (pv.querySelector('#pKind')) pv.querySelector('#pKind').onclick = () => {
+    syncPendingFromForm();
+    pending = mail ? toWebDraft(d) : toMailDraft(d);
+    renderPending();
+  };
   pv.querySelector('#pMemo').value = d.memo || '';
   if (d.kind !== 'link') {
     const b = pv.querySelector('#pvBody');
     b.innerHTML = d.html || '<span class="note">（本文が空です）</span>';
     decorateBody(b);
   }
-  const onUrl = () => {
-    const u = pv.querySelector('#pUrl').value.trim();
-    d.url = u;
-    if (!pv.querySelector('#pSite').value.trim() || pv.querySelector('#pSite').dataset.auto === '1') { pv.querySelector('#pSite').value = hostOf(u); pv.querySelector('#pSite').dataset.auto = '1'; }
-    const dup = isHttpUrl(u) ? findDup(u, d.canonical) : null;
-    pv.querySelector('#pWarn').innerHTML = (u && !isHttpUrl(u)) ? '<div class="warnBox">URL は http:// か https:// で始まる形で入力してください。</div>'
-      : dup ? '<div class="warnBox">同じ URL の記事が保存済みです：「' + escHtml(dup.title) + '」（' + fmtDate(dup.createdAt, false) + '）</div>' : '';
-  };
-  pv.querySelector('#pUrl').addEventListener('input', onUrl);
-  pv.querySelector('#pSite').addEventListener('input', e => { e.target.dataset.auto = '0'; });
-  onUrl();
+  if (mail) {
+    const dup = findMailDup(d.messageId);
+    pv.querySelector('#pWarn').innerHTML = dup ? '<div class="warnBox">同じメールが保存済みです：「' + escHtml(dup.title) + '」（' + fmtDate(dup.createdAt, false) + ' 保存）</div>' : '';
+  } else {
+    const onUrl = () => {
+      const u = pv.querySelector('#pUrl').value.trim();
+      d.url = u;
+      if (!pv.querySelector('#pSite').value.trim() || pv.querySelector('#pSite').dataset.auto === '1') { pv.querySelector('#pSite').value = hostOf(u); pv.querySelector('#pSite').dataset.auto = '1'; }
+      const dup = isHttpUrl(u) ? findDup(u, d.canonical) : null;
+      pv.querySelector('#pWarn').innerHTML = (u && !isHttpUrl(u)) ? '<div class="warnBox">URL は http:// か https:// で始まる形で入力してください。</div>'
+        : dup ? '<div class="warnBox">同じ URL の記事が保存済みです：「' + escHtml(dup.title) + '」（' + fmtDate(dup.createdAt, false) + '）</div>' : '';
+    };
+    pv.querySelector('#pUrl').addEventListener('input', onUrl);
+    pv.querySelector('#pSite').addEventListener('input', e => { e.target.dataset.auto = '0'; });
+    onUrl();
+  }
   m.querySelector('#iSave').disabled = false;
 }
+/* 同じメール：Message-ID が同じもの */
+function findMailDup(mid, exceptId) { return mid ? clips.find(c => c.kind === 'mail' && c.id !== exceptId && c.messageId === mid) || null : null; }
 async function savePending() {
   const d = pending, m = $('#modal');
   if (!d) return;
-  const url = m.querySelector('#pUrl').value.trim();
+  const mail = d.kind === 'mail';
+  if (mail) syncPendingFromForm();
+  const url = mail ? '' : m.querySelector('#pUrl').value.trim();
   if (url && !isHttpUrl(url)) { toast('URL の形式を確認してください'); return; }
   if (d.kind === 'link' && !url) { toast('リンクのみの保存には URL が必要です'); return; }
   const now = new Date().toISOString();
   let id = uid(), createdAt = now, tags = pendingTagEd ? pendingTagEd.get() : [], memo = m.querySelector('#pMemo').value, order = topOrder();
-  const dup = url ? findDup(url, d.canonical) : null;
+  const dup = mail ? findMailDup(d.messageId) : url ? findDup(url, d.canonical) : null;
   if (dup) {
-    const ans = await choose('同じ URL の記事が保存されています。\n「' + dup.title + '」（' + fmtDate(dup.createdAt, false) + '）', [
-      { v: 'cancel', label: 'キャンセル' }, { v: 'new', label: '別の記事として保存' }, { v: 'over', label: '上書き', cls: 'primary' }]);
+    const ans = await choose((mail ? '同じメールが保存されています。' : '同じ URL の記事が保存されています。') + '\n「' + dup.title + '」（' + fmtDate(dup.createdAt, false) + '）', [
+      { v: 'cancel', label: 'キャンセル' }, { v: 'new', label: mail ? '別に保存' : '別の記事として保存' }, { v: 'over', label: '上書き', cls: 'primary' }]);
     if (ans === 'cancel') return;
     if (ans === 'over') {
       id = dup.id; createdAt = dup.createdAt; if (hasOrder(dup)) order = dup.order;
@@ -1389,15 +1758,17 @@ async function savePending() {
       memo = memo || dup.memo || '';
     }
   }
-  const meta = pickMeta(Object.assign({}, d, {
-    id, url, title: m.querySelector('#pTitle').value.trim() || d.title, site: m.querySelector('#pSite').value.trim() || hostOf(url),
-    tags, memo, createdAt, updatedAt: now, order, images: imageStats(d.html).total,
+  const meta = pickMeta(Object.assign({}, d, mail ? { title: d.title.trim() || '（件名なし）', site: '' }
+    : { title: m.querySelector('#pTitle').value.trim() || d.title, site: m.querySelector('#pSite').value.trim() || hostOf(url) }, {
+    id, url, tags, memo, createdAt, updatedAt: now, order, images: imageStats(d.html).total,
   }));
   try { await dbPutMany([{ meta, html: d.html }]); }
   catch (e) { toast('保存できませんでした：' + (e && e.message || e), 5000); return; }
   clips = clips.filter(x => x.id !== id).concat([meta]);
   if (!persistAsked) { persistAsked = true; try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {} }
-  closeModal(); renderSites(); renderTagFilter(); renderList(); openClip(id);
+  closeModal();
+  if (catOf(meta) !== curTab) setTab(catOf(meta)); else { renderSites(); renderTagFilter(); renderList(); }
+  openClip(id);
   toast(dup && id === dup.id ? '上書きしました' : '保存しました');
 }
 
@@ -1487,17 +1858,18 @@ async function openBackup() {
   try { if (navigator.storage && navigator.storage.persisted) persisted = (await navigator.storage.persisted()) ? '保護あり' : '保護なし（ブラウザが容量不足時などに削除する可能性あり）'; } catch (e) {}
   const lb = getLastBackup();
   const m = openModal('<h2>バックアップ</h2>' +
-    '<div class="kv"><b>保存件数</b>' + realClips().length + ' 件<br><b>最終書き出し</b>' + (lb ? fmtDate(lb) : 'まだありません') +
+    '<div class="kv"><b>保存件数</b>' + realClips().length + ' 件（Webページ ' + realClips().filter(c => catOf(c) === 'web').length + '・メール ' + realClips().filter(c => catOf(c) === 'mail').length + '）<br><b>最終書き出し</b>' + (lb ? fmtDate(lb) : 'まだありません') +
     (est ? '<br><b>使用容量</b>' + est : '') + (persisted ? '<br><b>保存領域</b>' + persisted : '') + (memMode ? '<br><b>注意</b><span style="color:var(--ng)">保存領域が使えないため、画面を閉じると消えます</span>' : '') + '</div>' +
     '<h3>全件</h3><div class="fldRow" style="flex-wrap:wrap"><button id="bExport" class="primary">JSON 書き出し</button><button id="bImport">JSON 読み込み</button></div>' +
     '<p class="note">読み込みは追加・統合です。同じ記事（同じ ID）は更新日時が新しいほうを残します。</p>' +
-    '<h3>リンク一覧</h3><div class="fldRow" style="flex-wrap:wrap"><button id="bLinksMd">.md で保存</button><button id="bLinksCopy">コピー</button></div>' +
-    '<p class="note">一覧で絞り込んでいる場合は、表示中の記事だけを書き出します（' + filteredClips(false).length + ' 件）。サイトごとにまとめた Markdown です。</p>' +
+    '<h3>' + (curTab === 'mail' ? 'メール一覧' : 'リンク一覧') + '</h3><div class="fldRow" style="flex-wrap:wrap"><button id="bLinksMd">.md で保存</button><button id="bLinksCopy">コピー</button></div>' +
+    '<p class="note">いま開いているタブ（' + (curTab === 'mail' ? 'メール' : 'Webページ') + '）の一覧を、' + (curTab === 'mail' ? '差出人' : 'サイト') + 'ごとにまとめた Markdown で書き出します。' +
+      '絞り込んでいる場合は表示中のものだけです（' + filteredClips(false).length + ' 件）。</p>' +
     '<p class="note">iPad・iPhone の Safari では、ホーム画面に追加していないサイトのデータが、しばらく使わないと消えることがあります。定期的な書き出しをおすすめします。</p>' +
     '<div class="modalBtns"><button id="bClose">閉じる</button></div>');
   m.querySelector('#bExport').onclick = exportJson;
   m.querySelector('#bImport').onclick = () => $('#fileIn').click();
-  m.querySelector('#bLinksMd').onclick = () => download('WebClip_links_' + new Date().toISOString().slice(0, 10) + '.md', linksMarkdown(filteredClips(false)), 'text/markdown;charset=utf-8');
+  m.querySelector('#bLinksMd').onclick = () => download('WebClip_' + (curTab === 'mail' ? 'mails_' : 'links_') + new Date().toISOString().slice(0, 10) + '.md', linksMarkdown(filteredClips(false)), 'text/markdown;charset=utf-8');
   m.querySelector('#bLinksCopy').onclick = async () => toast(await copyText(linksMarkdown(filteredClips(false))) ? 'リンク一覧をコピーしました' : 'コピーできませんでした');
   m.querySelector('#bClose').onclick = closeModal;
 }
@@ -1508,7 +1880,7 @@ async function exportJson() {
   const d = new Date(), p = n => String(n).padStart(2, '0');
   download('WebClip_' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes()) + '.json', JSON.stringify(data, null, 1), 'application/json');
   try { localStorage.setItem(LS_BACKUP, data.exportedAt); } catch (e) {}
-  toast(out.filter(c => !isDivider(c)).length + ' 件を書き出しました');
+  toast(out.filter(c => !isDivider(c)).length + ' 件を書き出しました（Webページ・メールの両方）');
   if (!$('#modalWrap').hidden && $('#bExport')) openBackup();
 }
 async function importJson(file) {
@@ -1528,7 +1900,14 @@ async function importJson(file) {
     meta.createdAt = meta.createdAt || new Date().toISOString(); meta.updatedAt = meta.updatedAt || meta.createdAt;
     meta.tags = Array.isArray(raw.tags) ? raw.tags.map(String) : [];
     if (meta.order != null && !(typeof meta.order === 'number' && isFinite(meta.order))) delete meta.order;
-    if (meta.kind === 'divider') { meta.url = ''; meta.title = String(raw.title || ''); }
+    if (meta.kind === 'divider') { meta.url = ''; meta.title = String(raw.title || ''); if (meta.tab !== 'mail') delete meta.tab; }
+    else delete meta.tab;
+    if (meta.kind === 'mail') {
+      meta.url = '';
+      for (const k of ['mailFrom', 'mailTo', 'mailCc', 'mailDate', 'messageId']) meta[k] = String(meta[k] || '');
+      meta.attachments = (Array.isArray(raw.attachments) ? raw.attachments : []).filter(a => a && typeof a === 'object')
+        .map(a => ({ name: String(a.name || ''), type: String(a.type || ''), size: +a.size || 0 }));
+    } else for (const k of ['mailFrom', 'mailTo', 'mailCc', 'mailDate', 'messageId', 'attachments']) delete meta[k];
     if (typeof meta.text !== 'string') { meta.text = htmlToText(html); meta.chars = meta.text.replace(/\s/g, '').length; }
     const ex = byId.get(meta.id);
     if (ex && String(ex.updatedAt) >= String(meta.updatedAt)) { skip++; continue; }
@@ -1566,6 +1945,20 @@ $('#btnBm').onclick = openBookmarklet;
 $('#btnBackup').onclick = openBackup;
 $('#btnBack').onclick = closeReader;
 $('#fileIn').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importJson(f); };
+$('#mailIn').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadMailFile(f); };
+document.querySelector('.tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (b && b.dataset.tab !== curTab) setTab(b.dataset.tab); });
+/* メールファイルのドラッグ＆ドロップ（PC） */
+const isFileDrag = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+document.addEventListener('dragover', e => { if (!isFileDrag(e)) return; e.preventDefault(); document.body.classList.add('dropHint'); });
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dropHint'); });
+document.addEventListener('drop', e => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault(); document.body.classList.remove('dropHint');
+  const f = e.dataTransfer.files[0];
+  if (!f) return;
+  if (/\.json$/i.test(f.name)) { importJson(f); return; }
+  loadMailFile(f);
+});
 $('#q').addEventListener('input', renderList);
 $('#fSite').addEventListener('change', renderList);
 $('#fTag').addEventListener('change', renderList);
@@ -1663,7 +2056,8 @@ ready = (async function init() {
   try { clips = (await dbGetAll()).map(pickMeta); } catch (e) { clips = []; }
   await ensureOrder();
   try { const so = localStorage.getItem(LS_SORT); if (so && Array.from($('#fSort').options).some(o => o.value === so)) $('#fSort').value = so; } catch (e) {}
-  renderSites(); renderTagFilter(); renderList(); renderWelcome();
+  let tab = 'web'; try { tab = localStorage.getItem(LS_TAB) || 'web'; } catch (e) {}
+  setTab(tab); renderWelcome();
   if (location.hash === '#receive') {
     history.replaceState(null, '', location.pathname + location.search);
     if (!receivedIds.size) toast('ブックマークレットからの受信を待っています…', 3000);
@@ -1671,7 +2065,9 @@ ready = (async function init() {
   const sp = new URLSearchParams(location.search);
   if (sp.has('url') || sp.has('text') || sp.has('title')) {   // 共有メニューから起動された
     history.replaceState(null, '', location.pathname);
-    const d = draftFromShare(sp.get('title'), sp.get('text'), sp.get('url'));
+    let d = draftFromShare(sp.get('title'), sp.get('text'), sp.get('url'));
+    // メールアプリから共有した文字：メールタブを開いているとき、またはヘッダー行があるときはメールとして扱う
+    if (d && d.kind === 'paste' && (curTab === 'mail' || mailFromText(d._raw).detected)) d = toMailDraft(d);
     if (d) { openImport(); pending = d; renderPending(); toast('共有メニューから受け取りました。確認して保存してください', 3500); }
   }
 })();

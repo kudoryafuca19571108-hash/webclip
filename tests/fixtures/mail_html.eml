@@ -1,0 +1,56 @@
+From: "Suzuki Hanako" <suzuki@example.com>
+To: me@example.com
+Cc: =?UTF-8?B?6auY5qmL?= <takahashi@example.com>
+Subject: =?UTF-8?Q?=E6=A7=8B=E9=80=A0=E5=9B=B3=E3=81=AE?= =?UTF-8?Q?=E4=BF=AE=E6=AD=A3=E7=89=88_=72=65=76=32?=
+Date: Wed, 02 Dec 2026 18:05:00 +0900
+Message-ID: <html-0002@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="==MIX=="
+
+This is a multi-part message in MIME format.
+--==MIX==
+Content-Type: multipart/related; boundary="REL"
+
+--REL
+Content-Type: multipart/alternative;
+ boundary="ALT"
+
+--ALT
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+=E3=81=8A=E4=B8=96=E8=A9=B1=E3=81=AB=E3=81=AA=E3=81=A3=E3=81=A6=E3=81=8A=E3=
+=82=8A=E3=81=BE=E3=81=99=E3=80=82=E6=A7=8B=E9=80=A0=E5=9B=B3=E3=81=AE=E4=BF=
+=AE=E6=AD=A3=E7=89=88=E3=82=92=E9=80=81=E3=82=8A=E3=81=BE=E3=81=99=E3=80=82
+--ALT
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><style>p{color:red}</style><script>alert(1)</script></head><bod=
+y><p>=E3=81=8A=E4=B8=96=E8=A9=B1=E3=81=AB=E3=81=AA=E3=81=A3=E3=81=A6=E3=81=
+=8A=E3=82=8A=E3=81=BE=E3=81=99=E3=80=82<b>=E6=A7=8B=E9=80=A0=E5=9B=B3=E3=81=
+=AE=E4=BF=AE=E6=AD=A3=E7=89=88</b>=E3=82=92=E9=80=81=E3=82=8A=E3=81=BE=E3=
+=81=99=E3=80=82</p><p><img src=3D"cid:logo@x" alt=3D"=E3=83=AD=E3=82=B4"></=
+p><p onclick=3D"alert(2)">=E5=A4=96=E9=83=A8=E7=94=BB=E5=83=8F=EF=BC=9A<img=
+ src=3D"http://127.0.0.1:8768/nocors/r.png"></p><table><tr><td>=E5=9B=B3=E7=
+=95=AA</td><td>S-101</td></tr></table></body></html>
+--ALT--
+--REL
+Content-Type: image/png; name="logo.png"
+Content-Transfer-Encoding: base64
+Content-ID: <logo@x>
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDA
+AAANHQEDasKb6QAAAABJRU5ErkJggg==
+
+--REL--
+--==MIX==
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment;
+ filename*=UTF-8''%E8%B3%87%E6%96%99.pdf
+
+JVBERi0xLjQKJSBkdW1teQo=
+
+--==MIX==--

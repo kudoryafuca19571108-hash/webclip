@@ -583,6 +583,184 @@ async function pasteInto(page, sel, data) {
   ok('15h 画面に短い版と完全版', await app.isVisible('#bmLink') && (await app.textContent('#modal')).includes('完全版'));
   await app.click('#bmClose');
 
+  // ---- 16. メール（タブ・.eml／.txt 読み込み・貼り付け・共有） ----
+  {
+  const ctx5 = await browser.newContext({ acceptDownloads: true, timezoneId: 'Asia/Tokyo', viewport: { width: 1280, height: 900 } });
+  const ml = await ctx5.newPage();
+  ml.on('pageerror', e => errors.push('mail: ' + e.message));
+  await ml.goto(APP);
+  await ml.waitForFunction(() => document.querySelector('#count').textContent !== '');
+  const mTitles = () => ml.$$eval('#list li', l => l.map(x => x.classList.contains('divider') ? '[' + x.textContent.replace('⋮⋮', '') + ']' : x.querySelector('.t').textContent));
+  const saveAndWait = async () => { await ml.click('#iSave'); await ml.waitForSelector('#modalWrap[hidden]', { state: 'attached' }); await ml.waitForSelector('.rd'); };
+  ok('16a 起動時は Webページタブ', await ml.getAttribute('.tab[data-tab="web"]', 'class') === 'tab on');
+  await ml.click('#btnImport');
+  await pasteInto(ml, '#pasteBox', { 'text/plain': '基礎梁の配筋についてのメモ。\n\n主筋は D25 を使う。' });
+  await ml.waitForSelector('#pTitle');
+  ok('16b Webページタブでヘッダーのない文字は「貼り付け」', (await ml.textContent('.infoBox')).includes('貼り付け') && await ml.isVisible('#pUrl') && (await ml.textContent('#pKind')) === 'メールとして保存する');
+  await saveAndWait();
+  await ml.click('.tab[data-tab="mail"]');
+  ok('16c メールタブは空・差出人の絞り込み・日時の並べ替え', (await ml.textContent('#empty')).includes('保存したメールはありません') &&
+    (await ml.textContent('#fSite option')).startsWith('すべての差出人') && (await ml.textContent('#fSort option[value="new"]')) === '日時（新しい順）' &&
+    (await ml.textContent('#tabNweb')) === '1' && (await ml.textContent('#tabNmail')) === '');
+  // ISO-2022-JP の .eml
+  await ml.click('#btnImport');
+  await ml.setInputFiles('#mailIn', path.join(FIX, 'mail_jis.eml'));
+  await ml.waitForSelector('#pFrom');
+  ok('16d .eml（ISO-2022-JP）の件名・差出人・日時', await ml.inputValue('#pTitle') === '【定例】来週の会議について' && await ml.inputValue('#pFrom') === '山田 太郎 <yamada@example.co.jp>' &&
+    await ml.inputValue('#pDate') === '2026/12/01 09:30' && (await ml.inputValue('#pTo')).includes('sato@example.co.jp'),
+    [await ml.inputValue('#pTitle'), await ml.inputValue('#pFrom'), await ml.inputValue('#pDate')].join(' | '));
+  ok('16e 本文（JIS）を読み、URL をリンクにする', (await ml.textContent('#pvBody')).includes('議題：配筋検査の日程調整') && await ml.$$eval('#pvBody a[href="https://example.com/meeting?id=42"]', l => l.length) === 1);
+  await saveAndWait();
+  ok('16f 閲覧画面：差出人・宛先・日時', (await ml.textContent('.rd .mailHead')).includes('差出人山田 太郎 <yamada@example.co.jp>') &&
+    (await ml.textContent('.rd .mailHead')).includes('日時2026/12/01 09:30') && (await ml.textContent('.rd .kindRow')).includes('メール') && !(await ml.$('.rd .linkRow')));
+  // HTML メール（QP・cid 画像・添付・script）
+  await ml.click('#btnImport');
+  await ml.setInputFiles('#mailIn', path.join(FIX, 'mail_html.eml'));
+  await ml.waitForSelector('#pFrom');
+  const mvHtml = await ml.innerHTML('#pvBody');
+  ok('16g HTML メール：件名（分割された Q エンコード）・CC・添付名', await ml.inputValue('#pTitle') === '構造図の修正版 rev2' && await ml.inputValue('#pCc') === '高橋 <takahashi@example.com>' &&
+    (await ml.textContent('#pv')).includes('添付：資料.pdf') && (await ml.textContent('.infoBox')).includes('添付1件'), await ml.inputValue('#pTitle'));
+  ok('16h HTML メール：cid 画像を埋め込み、script・onclick・style を除く', /src="data:image\/png;base64,/.test(mvHtml) && !/script|onclick|color:red/.test(mvHtml) && mvHtml.includes("S-101"), mvHtml.slice(0, 300));
+  ok('16i .eml にはメール⇔Webの切替ボタンを出さない', !(await ml.$('#pKind')));
+  await saveAndWait();
+  // Shift_JIS 本文・生の UTF-8 件名、Outlook のテキスト保存
+  await ml.click('#btnImport');
+  await ml.setInputFiles('#mailIn', path.join(FIX, 'mail_sjis.eml'));
+  await ml.waitForSelector('#pFrom');
+  ok('16j .eml（Shift_JIS 本文・8bit 件名）', await ml.inputValue('#pTitle') === '見積書送付の件' && (await ml.textContent('#pvBody')).includes('見積書を添付します'));
+  await saveAndWait();
+  await ml.click('#btnImport');
+  await ml.setInputFiles('#mailIn', path.join(FIX, 'outlook.txt'));
+  await ml.waitForSelector('#pFrom');
+  ok('16k Outlook のテキスト保存（Shift_JIS・差出人:/送信日時:）', await ml.inputValue('#pTitle') === 'RE: 杭伏図の確認' && await ml.inputValue('#pFrom') === '中村 一郎 <nakamura@example.co.jp>' &&
+    await ml.inputValue('#pDate') === '2026/11/30 17:45' && await ml.inputValue('#pCc') === '設計管理' && (await ml.textContent('#pvBody')).includes('P3 の杭径') && !(await ml.textContent('#pvBody')).includes('重要度'),
+    [await ml.inputValue('#pTitle'), await ml.inputValue('#pDate'), await ml.textContent('#pvBody')].join(' | '));
+  await saveAndWait();
+  ok('16l メール一覧は日時の新しい順', JSON.stringify(await mTitles()) === JSON.stringify(['見積書送付の件', '構造図の修正版 rev2', '【定例】来週の会議について', 'RE: 杭伏図の確認']), JSON.stringify(await mTitles()));
+  ok('16m 一覧に差出人名・添付数', (await ml.textContent('#list li:has-text("構造図の修正版")')).includes('Suzuki Hanako') && (await ml.textContent('#list li:has-text("構造図の修正版")')).includes('添付1'));
+  ok('16n 差出人で絞り込み', (await ml.$$eval('#fSite option', l => l.map(o => o.textContent))).includes('山田 太郎 <yamada@example.co.jp>（1）'));
+  await ml.selectOption('#fSite', 'yamada@example.co.jp');
+  ok('16o 差出人の絞り込み結果', JSON.stringify(await mTitles()) === JSON.stringify(['【定例】来週の会議について']));
+  await ml.selectOption('#fSite', '');
+  await ml.fill('#q', '杭径');
+  ok('16p 本文で検索', JSON.stringify(await mTitles()) === JSON.stringify(['RE: 杭伏図の確認']));
+  await ml.fill('#q', 'takahashi');
+  ok('16q CC で検索', JSON.stringify(await mTitles()) === JSON.stringify(['構造図の修正版 rev2']));
+  await ml.fill('#q', '');
+  await ml.click('.tab[data-tab="web"]');
+  ok('16r Webページタブにメールは出ない', JSON.stringify(await mTitles()) === JSON.stringify(['基礎梁の配筋についてのメモ。']) && (await ml.textContent('#tabNmail')) === '4');
+  await ml.fill('#q', '杭径');
+  ok('16s Webページタブの検索はメールを含まない', (await ml.$$eval('#list li', l => l.length)) === 0);
+  await ml.fill('#q', '');
+  // 貼り付け：ヘッダー行があれば Webページタブでもメール
+  await ml.click('#btnImport');
+  await pasteInto(ml, '#pasteBox', { 'text/plain': '差出人: 小林 次郎 <kobayashi@example.jp>\n件名: 打合せ記録\n日付: 2026/12/03 10:00\n\n本日の打合せ記録です。\n柱脚の納まりを再検討。' });
+  await ml.waitForSelector('#pFrom');
+  ok('16t ヘッダー行のある文字はメールとして読む', await ml.inputValue('#pTitle') === '打合せ記録' && await ml.inputValue('#pDate') === '2026/12/03 10:00' &&
+    !(await ml.textContent('#pvBody')).includes('差出人') && (await ml.textContent('#pKind')) === 'Webページとして保存する');
+  await ml.click('#pKind');
+  await ml.waitForSelector('#pUrl');
+  ok('16u 「Webページとして保存する」で切替（元の文字に戻す）', (await ml.textContent('#pvBody')).includes('差出人: 小林') && (await ml.textContent('.infoBox')).includes('貼り付け'));
+  await ml.click('#pKind');
+  await ml.waitForSelector('#pFrom');
+  ok('16v もう一度「メールとして保存する」', await ml.inputValue('#pTitle') === '打合せ記録');
+  await addTag(ml, '#pTagIn', '打合せ');
+  await saveAndWait();
+  ok('16w 保存するとメールタブに切り替わる', await ml.getAttribute('.tab[data-tab="mail"]', 'class') === 'tab on' && (await mTitles())[0] === '打合せ記録' && (await ml.textContent('.rd .tagRow')).includes('#打合せ'));
+  // 同じメール（Message-ID）
+  await ml.click('#btnImport');
+  await ml.setInputFiles('#mailIn', path.join(FIX, 'mail_jis.eml'));
+  await ml.waitForSelector('#pFrom');
+  ok('16x 同じメールの警告', (await ml.textContent('#pWarn')).includes('同じメールが保存済み'));
+  await ml.click('#iSave');
+  await ml.click('#dlg button:text("上書き")');
+  await ml.waitForSelector('#modalWrap[hidden]', { state: 'attached' });
+  ok('16y 上書きで件数は増えない', (await ml.textContent('#tabNmail')) === '5');
+  // メールタブでヘッダーのない文字を貼る → メール
+  await ml.click('#btnImport');
+  await pasteInto(ml, '#pasteBox', { 'text/plain': 'お疲れさまです。\n図面を確認しました。' });
+  await ml.waitForSelector('#pFrom');
+  ok('16z メールタブでの貼り付けはメール（件名は1行目）', await ml.inputValue('#pTitle') === 'お疲れさまです。');
+  await ml.click('#iCancel');
+  // .msg は案内
+  await ml.click('#btnImport');
+  await ml.setInputFiles('#mailIn', { name: 'test.msg', mimeType: 'application/vnd.ms-outlook', buffer: Buffer.from([0xd0, 0xcf, 0x11, 0xe0]) });
+  await ml.waitForFunction(() => document.querySelector('#toast').textContent.includes('.msg'));
+  ok('16A .msg は読めない旨を案内', (await ml.textContent('#toast')).includes('テキストのみ'));
+  await ml.setInputFiles('#mailIn', { name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from([0x89, 0x50]) });
+  await ml.waitForFunction(() => document.querySelector('#toast').textContent.includes('選んでください'));
+  ok('16A2 メール以外のファイルは読まない', !(await ml.$('#pFrom')));
+  await ml.click('#iCancel');
+  // 書き出し・編集
+  await ml.click('#list li:has-text("構造図の修正版")');
+  await ml.waitForFunction(() => (document.querySelector('.rd h1.ttl') || {}).textContent === '構造図の修正版 rev2');
+  ok('16B 閲覧画面：添付・cid 画像', (await ml.textContent('.rd .mailHead')).includes('資料.pdf') && await ml.$$eval('#rdBody img[src^="data:image/png"]', l => l.length) === 1);
+  const [dMd] = await Promise.all([ml.waitForEvent('download'), ml.click('[data-act="md"]')]);
+  const mailMd = fs.readFileSync(await dMd.path(), 'utf8');
+  ok('16C .md：front matter に type・from・date、本文の前にヘッダー', mailMd.includes('type: "mail"') && mailMd.includes('from: "\\"Suzuki Hanako\\" <suzuki@example.com>"') &&
+    mailMd.includes('date: "2026-12-02T09:05:00.000Z"') && mailMd.includes('- 添付: 資料.pdf') && mailMd.includes('S-101'), mailMd.slice(0, 500));
+  const [dHt] = await Promise.all([ml.waitForEvent('download'), ml.click('[data-act="html"]')]);
+  const mailHt = fs.readFileSync(await dHt.path(), 'utf8');
+  ok('16D .html：差出人・日時', mailHt.includes('差出人：&quot;Suzuki Hanako&quot; &lt;suzuki@example.com&gt;') && mailHt.includes('日時：2026/12/02 18:05'), mailHt.slice(0, 900));
+  await ml.click('.rd .actRow [data-act="edit"]');
+  await ml.waitForSelector('#eFrom');
+  await ml.fill('#eTitle', '構造図の修正版 rev2（確認済）');
+  await ml.fill('#eDate', '2026/12/04 08:15');
+  await ml.click('#eSave');
+  await ml.waitForSelector('#modalWrap[hidden]', { state: 'attached' });
+  ok('16E メールの編集（件名・日時）と並べ替え', (await mTitles())[0] === '構造図の修正版 rev2（確認済）' && (await ml.textContent('.rd .mailHead')).includes('2026/12/04 08:15'), JSON.stringify(await mTitles()));
+  // メールタブの仕切り
+  await ml.selectOption('#fSort', 'manual');
+  await ml.click('#btnDivider');
+  await ml.fill('#dvText', '現場A');
+  await ml.press('#dvText', 'Enter');
+  await ml.waitForSelector('#list li.divider');
+  ok('16F メールタブに仕切り', (await mTitles())[0] === '[現場A]');
+  await ml.click('.tab[data-tab="web"]');
+  ok('16G 仕切りはタブごと', !(await mTitles()).some(t => t.startsWith('[')) && (await ml.textContent('#count')).startsWith('1 件'));
+  await ml.click('.tab[data-tab="mail"]');
+  await ml.reload();
+  await ml.waitForFunction(() => document.querySelectorAll('#list li').length === 6);
+  ok('16H 再読み込み後もメールタブ・仕切りを保持', await ml.getAttribute('.tab[data-tab="mail"]', 'class') === 'tab on' && (await mTitles())[0] === '[現場A]');
+  // バックアップ → 別の環境へ
+  await ml.click('#btnBackup');
+  await ml.waitForSelector('#bExport');
+  ok('16I バックアップ画面に内訳', (await ml.textContent('#modal')).includes('Webページ 1・メール 5'));
+  const [dMl] = await Promise.all([ml.waitForEvent('download'), ml.click('#bExport')]);
+  const bkMail = path.join(os.tmpdir(), 'webclip_backup_mail.json');
+  await dMl.saveAs(bkMail);
+  const bm = JSON.parse(fs.readFileSync(bkMail, 'utf8'));
+  ok('16J バックアップにメールの項目', bm.clips.some(c => c.kind === 'mail' && c.mailFrom.includes('suzuki') && c.attachments[0].name === '資料.pdf' && c.messageId === 'html-0002@example.com') &&
+    bm.clips.some(c => c.kind === 'divider' && c.tab === 'mail'));
+  const [dML] = await Promise.all([ml.waitForEvent('download'), ml.click('#bLinksMd')]);
+  ok('16K メール一覧 .md（差出人別）', fs.readFileSync(await dML.path(), 'utf8').includes('# WebClip メール一覧') && dML.suggestedFilename().startsWith('WebClip_mails_'));
+  await ml.click('#bClose');
+  const ctx6 = await browser.newContext({ timezoneId: 'Asia/Tokyo' });
+  const m2 = await ctx6.newPage();
+  m2.on('pageerror', e => errors.push('mail2: ' + e.message));
+  await m2.goto(APP);
+  await m2.waitForFunction(() => document.querySelector('#count').textContent !== '');
+  await m2.click('#btnBackup');
+  await m2.setInputFiles('#fileIn', bkMail);
+  await m2.waitForFunction(() => document.querySelector('#tabNmail').textContent === '5');
+  await m2.click('.tab[data-tab="mail"]');
+  await m2.click('#list li:has-text("構造図の修正版")');
+  await m2.waitForSelector('.rd .mailHead');
+  ok('16L 読み込んだ環境でメールを表示', (await m2.textContent('.rd .mailHead')).includes('資料.pdf') && (await m2.textContent('#tabNweb')) === '1');
+  await ctx6.close();
+  // 共有メニュー（メールタブを開いている）
+  await ml.goto(APP + '?text=' + encodeURIComponent('お疲れさまです。\n配筋検査は 12/10 に決まりました。\nhttps://example.com/x'));
+  await ml.waitForSelector('#pFrom');
+  ok('16M メールタブで共有を受けるとメール（URL は本文に残す）', await ml.inputValue('#pTitle') === 'お疲れさまです。' && (await ml.textContent('#pvBody')).includes('https://example.com/x'));
+  await ml.click('#iCancel');
+  // スマートフォン幅でタブが収まる
+  await ml.setViewportSize({ width: 390, height: 800 });
+  const tabW = await ml.$eval('.tabs', e => [e.scrollWidth, e.clientWidth]);
+  ok('16N スマートフォン幅でタブが収まる', tabW[0] <= tabW[1] && await ml.isVisible('.tab[data-tab="web"]'), tabW);
+  await ml.screenshot({ path: path.join(os.tmpdir(), 'webclip_mail_phone.png') });
+  await ctx5.close();
+  }
+
   await app.screenshot({ path: path.join(os.tmpdir(), 'webclip_pc.png') });
   ok('99 ページエラーなし', errors.length === 0, errors.join(' / '));
 
