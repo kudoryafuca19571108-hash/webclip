@@ -619,10 +619,18 @@ async function pasteInto(page, sel, data) {
   await ml.waitForSelector('#pFrom');
   const mvHtml = await ml.innerHTML('#pvBody');
   ok('16g HTML メール：件名（分割された Q エンコード）・CC・添付名', await ml.inputValue('#pTitle') === '構造図の修正版 rev2' && await ml.inputValue('#pCc') === '高橋 <takahashi@example.com>' &&
-    (await ml.textContent('#pv')).includes('添付：資料.pdf') && (await ml.textContent('.infoBox')).includes('添付1件'), await ml.inputValue('#pTitle'));
+    await ml.inputValue('#pAttBox .attName') === '資料.pdf' && (await ml.textContent('.infoBox')).includes('添付1件'), await ml.inputValue('#pTitle'));
   ok('16h HTML メール：cid 画像を埋め込み、script・onclick・style を除く', /src="data:image\/png;base64,/.test(mvHtml) && !/script|onclick|color:red/.test(mvHtml) && mvHtml.includes("S-101"), mvHtml.slice(0, 300));
   ok('16i .eml にはメール⇔Webの切替ボタンを出さない', !(await ml.$('#pKind')));
+  ok('16i2 添付の行（名前・サイズ）とリンク欄', await ml.inputValue('#pAttBox .attName') === '資料.pdf' && (await ml.textContent('#pAttBox .attRow')).includes('application/pdf'));
+  await ml.fill('#pAttBox .attUrl', 'ftp://bad.example/x');
+  await ml.click('#iSave');
+  await ml.waitForFunction(() => document.querySelector('#toast').textContent.includes('https:// で始まる'));
+  ok('16i3 http(s) 以外のリンクは保存しない', !(await ml.$('#modalWrap[hidden]')));
+  await ml.fill('#pAttBox .attUrl', 'https://1drv.ms/b/s!example-pdf');
   await saveAndWait();
+  ok('16i4 閲覧画面で添付名が OneDrive のリンクになる', await ml.$$eval('.rd .mailHead a[href="https://1drv.ms/b/s!example-pdf"]', l => l.length === 1 && l[0].textContent === '資料.pdf' && l[0].target === '_blank') &&
+    !(await ml.textContent('.rd .mailHead')).includes('「編集」でリンクを登録'));
   // Shift_JIS 本文・生の UTF-8 件名、Outlook のテキスト保存
   await ml.click('#btnImport');
   await ml.setInputFiles('#mailIn', path.join(FIX, 'mail_sjis.eml'));
@@ -698,7 +706,7 @@ async function pasteInto(page, sel, data) {
   const [dMd] = await Promise.all([ml.waitForEvent('download'), ml.click('[data-act="md"]')]);
   const mailMd = fs.readFileSync(await dMd.path(), 'utf8');
   ok('16C .md：front matter に type・from・date、本文の前にヘッダー', mailMd.includes('type: "mail"') && mailMd.includes('from: "\\"Suzuki Hanako\\" <suzuki@example.com>"') &&
-    mailMd.includes('date: "2026-12-02T09:05:00.000Z"') && mailMd.includes('- 添付: 資料.pdf') && mailMd.includes('S-101'), mailMd.slice(0, 500));
+    mailMd.includes('date: "2026-12-02T09:05:00.000Z"') && mailMd.includes('- 添付: [資料.pdf](https://1drv.ms/b/s!example-pdf)（1KB）') && mailMd.includes('S-101'), mailMd.slice(0, 500));
   const [dHt] = await Promise.all([ml.waitForEvent('download'), ml.click('[data-act="html"]')]);
   const mailHt = fs.readFileSync(await dHt.path(), 'utf8');
   ok('16D .html：差出人・日時', mailHt.includes('差出人：&quot;Suzuki Hanako&quot; &lt;suzuki@example.com&gt;') && mailHt.includes('日時：2026/12/02 18:05'), mailHt.slice(0, 900));
@@ -708,7 +716,27 @@ async function pasteInto(page, sel, data) {
   await ml.fill('#eDate', '2026/12/04 08:15');
   await ml.click('#eSave');
   await ml.waitForSelector('#modalWrap[hidden]', { state: 'attached' });
+  ok('16D2 .html：添付のリンク', mailHt.includes('<a href="https://1drv.ms/b/s!example-pdf"'));
   ok('16E メールの編集（件名・日時）と並べ替え', (await mTitles())[0] === '構造図の修正版 rev2（確認済）' && (await ml.textContent('.rd .mailHead')).includes('2026/12/04 08:15'), JSON.stringify(await mTitles()));
+  // 添付のないメールにリンクを足す・外す
+  await ml.click('#list li:has-text("見積書送付の件")');
+  await ml.waitForFunction(() => (document.querySelector('.rd h1.ttl') || {}).textContent === '見積書送付の件');
+  await ml.click('.rd .actRow [data-act="edit"]');
+  await ml.waitForSelector('#eAttBox');
+  await ml.click('#eAttBox [data-addatt]');
+  await ml.click('#eAttBox [data-addatt]');
+  await ml.fill('#eAttBox .attRow:nth-of-type(1) .attName', '見積書（OneDrive）');
+  await ml.fill('#eAttBox .attRow:nth-of-type(1) .attUrl', 'https://contoso-my.sharepoint.com/:b:/g/mitsumori');
+  await ml.fill('#eAttBox .attRow:nth-of-type(2) .attName', '不要な行');
+  await ml.click('#eAttBox [data-rmatt="1"]');
+  ok('16E2 行の追加・削除で入力が残る', await ml.inputValue('#eAttBox .attName') === '見積書（OneDrive）' && await ml.$$eval('#eAttBox .attRow', l => l.length) === 1);
+  await ml.click('#eSave');
+  await ml.waitForSelector('#modalWrap[hidden]', { state: 'attached' });
+  ok('16E3 編集でリンクを登録', await ml.$$eval('.rd .mailHead a[href="https://contoso-my.sharepoint.com/:b:/g/mitsumori"]', l => l.length) === 1 &&
+    (await ml.textContent('#list li:has-text("見積書送付の件")')).includes('添付1'));
+  await ml.fill('#q', 'OneDrive');
+  ok('16E4 添付の名前で検索', JSON.stringify(await mTitles()) === JSON.stringify(['見積書送付の件']));
+  await ml.fill('#q', '');
   // メールタブの仕切り
   await ml.selectOption('#fSort', 'manual');
   await ml.click('#btnDivider');
@@ -730,7 +758,7 @@ async function pasteInto(page, sel, data) {
   const bkMail = path.join(os.tmpdir(), 'webclip_backup_mail.json');
   await dMl.saveAs(bkMail);
   const bm = JSON.parse(fs.readFileSync(bkMail, 'utf8'));
-  ok('16J バックアップにメールの項目', bm.clips.some(c => c.kind === 'mail' && c.mailFrom.includes('suzuki') && c.attachments[0].name === '資料.pdf' && c.messageId === 'html-0002@example.com') &&
+  ok('16J バックアップにメールの項目', bm.clips.some(c => c.kind === 'mail' && c.mailFrom.includes('suzuki') && c.attachments[0].name === '資料.pdf' && c.attachments[0].url === 'https://1drv.ms/b/s!example-pdf' && c.messageId === 'html-0002@example.com') &&
     bm.clips.some(c => c.kind === 'divider' && c.tab === 'mail'));
   const [dML] = await Promise.all([ml.waitForEvent('download'), ml.click('#bLinksMd')]);
   ok('16K メール一覧 .md（差出人別）', fs.readFileSync(await dML.path(), 'utf8').includes('# WebClip メール一覧') && dML.suggestedFilename().startsWith('WebClip_mails_'));
@@ -746,7 +774,7 @@ async function pasteInto(page, sel, data) {
   await m2.click('.tab[data-tab="mail"]');
   await m2.click('#list li:has-text("構造図の修正版")');
   await m2.waitForSelector('.rd .mailHead');
-  ok('16L 読み込んだ環境でメールを表示', (await m2.textContent('.rd .mailHead')).includes('資料.pdf') && (await m2.textContent('#tabNweb')) === '1');
+  ok('16L 読み込んだ環境でメールを表示（添付のリンクも）', await m2.$$eval('.rd .mailHead a[href="https://1drv.ms/b/s!example-pdf"]', l => l.length) === 1 && (await m2.textContent('#tabNweb')) === '1');
   await ctx6.close();
   // 共有メニュー（メールタブを開いている）
   await ml.goto(APP + '?text=' + encodeURIComponent('お疲れさまです。\n配筋検査は 12/10 に決まりました。\nhttps://example.com/x'));

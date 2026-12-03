@@ -1,4 +1,4 @@
-/* WebClip ブックマークレット本体 v1.3.0
+/* WebClip ブックマークレット本体 v1.3.1
    短い版のブックマークレットが実行時に読み込みます。WebClip.html から tools/build-bm.js で生成しているので、直接編集しないでください。 */
 (function () {
   var cs = document.currentScript, base = cs && cs.src ? cs.src.replace(/[?#].*$/, '').replace(/[^\/]*$/, '') : '';
@@ -251,5 +251,5 @@
     D.addEventListener('keydown', kd, true);
     up();
   }
-  WC_BM(base ? base + 'WebClip.html' : '', "1.3.0");
+  WC_BM(base ? base + 'WebClip.html' : '', "1.3.1");
 })();

@@ -95,6 +95,8 @@ a{color:var(--accent)}
 .rd .mailHead{margin:8px 0;padding:8px 10px;background:#f6f8fb;border:1px solid var(--line2);border-radius:8px;font-size:13px;line-height:1.7;word-break:break-word}
 .rd .mailHead b{display:inline-block;min-width:4.5em;font-weight:normal;color:var(--sub)}
 .dropHint{outline:3px dashed #9db8f5;outline-offset:-6px}
+.attRow{border:1px solid var(--line2);border-radius:6px;padding:6px;margin-bottom:6px;display:flex;flex-direction:column;gap:4px}
+.attRow .note{margin:0}
 
 .rd{max-width:800px;margin:0 auto;padding:18px 18px 80px;background:var(--panel);min-height:100%}
 .rd .kindRow{font-size:12px;color:var(--sub)}
@@ -213,13 +215,13 @@ a{color:var(--accent)}
 
 <script>
 'use strict';
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 /* 保存データ（IndexedDB "webclip"）
    clips  : { id, kind, url, canonical, title, site, author, published, excerpt, image,
               text, chars, images, tags[], memo, createdAt, updatedAt, order }
             kind = 'divider' は一覧の仕切り（title が表示文字）。order は手動並べ替えの順（小さいほど上、v1.2）
             kind = 'mail' はメール（v1.3）：title=件名、mailFrom / mailTo / mailCc（文字列）、mailDate（ISO、読めなければ元の文字列）、
-              messageId、attachments[{ name, type, size }]（添付は名前だけ。中身は保存しない）
+              messageId、attachments[{ name, type, size, url? }]（添付は名前だけ。中身は保存しない。url は OneDrive などに置いた先のリンク、v1.3.1）
             tab = 'mail' はメールタブの仕切り（v1.3。無ければ Webページタブ）
    bodies : { id, html }   … 本文（サニタイズ済み HTML）。保存した画像は data:image/…;base64 で埋め込む（v1.2）
    バックアップ JSON : { app:'WebClip', format:1, version, exportedAt, clips:[{...clip, html}] } */
@@ -740,7 +742,7 @@ function clipToMarkdown(c, html) {
   fm.push('---');
   let md = fm.join('\n') + '\n\n# ' + mdEsc(c.title || '無題') + '\n\n';
   if (c.url) md += '元ページ: [' + mdEsc(c.site || hostOf(c.url) || c.url) + '](' + mdUrl(c.url) + ')\n\n';
-  if (c.kind === 'mail') md += mailHeadLines(c).map(([k, v]) => '- ' + k + ': ' + mdEsc(v)).join('\n') + '\n\n';
+  if (c.kind === 'mail') md += mailHeadLines(c).map(([k, v]) => '- ' + k + ': ' + mdEsc(v)).concat([attachMd(c)]).filter(Boolean).join('\n') + '\n\n';
   if (c.memo) md += c.memo.split('\n').map(l => '> ' + l).join('\n') + '\n\n';
   let body = html ? htmlToMarkdown(html) : (c.excerpt ? mdEsc(c.excerpt) : '');
   const first = body.match(/^# (.*)\n*/);
@@ -748,7 +750,8 @@ function clipToMarkdown(c, html) {
   return md + body + '\n';
 }
 function clipToHtml(c, html) {
-  const meta = (c.kind === 'mail' ? mailHeadLines(c).map(([k, v]) => k + '：' + v).concat(['保存 ' + fmtDate(c.createdAt)]).map(escHtml).join('<br>')
+  const meta = (c.kind === 'mail' ? mailHeadLines(c).map(([k, v]) => k + '：' + v).concat(['保存 ' + fmtDate(c.createdAt)]).map(escHtml)
+      .concat((c.attachments || []).length ? ['添付：' + attachHtml(c)] : []).join('<br>')
     : [c.site || hostOf(c.url), c.author, c.published ? '公開 ' + fmtDate(c.published, false) : '', '保存 ' + fmtDate(c.createdAt)].filter(Boolean).map(escHtml).join(' · '));
   return '<!DOCTYPE html>\n<html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<meta name="referrer" content="no-referrer"><title>' + escHtml(c.title) + '</title><style>' +
@@ -780,8 +783,18 @@ function siteKey(c) {
 }
 function mailDateIso(c) { return /^\d{4}-\d\d-\d\dT/.test(c.mailDate || '') ? c.mailDate : ''; }
 function mailHeadLines(c) {
-  return [['差出人', c.mailFrom], ['宛先', c.mailTo], ['CC', c.mailCc], ['日時', c.mailDate ? fmtDate(c.mailDate) : ''],
-    ['添付', (c.attachments || []).map(a => a.name + (a.size ? '（' + fmtBytes(a.size) + '）' : '')).join('、')]].filter(x => x[1]);
+  return [['差出人', c.mailFrom], ['宛先', c.mailTo], ['CC', c.mailCc], ['日時', c.mailDate ? fmtDate(c.mailDate) : '']].filter(x => x[1]);
+}
+/* 添付：名前（サイズ）。url（OneDrive などのリンク、v1.3.1）があればリンクにする */
+function attName(a) { return a.name || (isHttpUrl(a.url) ? hostOf(a.url) || 'リンク' : '(名前なし)'); }
+function attSize(a) { return a.size ? '（' + fmtBytes(a.size) + '）' : ''; }
+function attachMd(c) {
+  const l = c.attachments || [];
+  return l.length ? '- 添付: ' + l.map(a => (isHttpUrl(a.url) ? '[' + mdEsc(attName(a)) + '](' + mdUrl(a.url) + ')' : mdEsc(attName(a))) + attSize(a)).join('、') : '';
+}
+function attachHtml(c) {
+  return (c.attachments || []).map(a => (isHttpUrl(a.url) ? '<a href="' + escHtml(a.url) + '" target="_blank" rel="noopener noreferrer">' + escHtml(attName(a)) + '</a>'
+    : escHtml(attName(a))) + escHtml(attSize(a))).join('、');
 }
 
 /* 共有メニュー（Web Share Target）で受け取った内容 → 下書き。何もなければ null。
@@ -1320,7 +1333,7 @@ function openDivider(c) {
 /* ---------- 一覧 ---------- */
 function hay(c) {
   let h = hayCache.get(c);
-  if (!h) { h = [c.title, c.url, c.site, c.memo, (c.tags || []).join(' '), c.author, c.mailFrom, c.mailTo, c.mailCc, c.text].join('\n').toLowerCase(); hayCache.set(c, h); }
+  if (!h) { h = [c.title, c.url, c.site, c.memo, (c.tags || []).join(' '), c.author, c.mailFrom, c.mailTo, c.mailCc, (c.attachments || []).map(a => a.name).join(' '), c.text].join('\n').toLowerCase(); hayCache.set(c, h); }
   return h;
 }
 function isFiltering() { return !!($('#q').value.trim() || $('#fSite').value || $('#fTag').value); }
@@ -1428,7 +1441,8 @@ async function openClip(id, push = true) {
     '<h1 class="ttl">' + escHtml(c.title) + '</h1>' +
     (meta ? '<div class="metaRow">' + meta + '</div>' : '') +
     (mail ? '<div class="mailHead">' + mailHeadLines(c).map(([k, v]) => '<div><b>' + k + '</b>' + escHtml(v) + '</div>').join('') +
-      ((c.attachments || []).length ? '<div class="note">添付ファイルは名前だけを記録しています（中身は保存していません）。</div>' : '') + '</div>' :
+      ((c.attachments || []).length ? '<div class="att"><b>添付</b>' + attachHtml(c) + '</div>' +
+        ((c.attachments || []).some(a => !isHttpUrl(a.url)) ? '<div class="note">添付ファイルの中身は保存していません。OneDrive などに保存したら、「編集」でリンクを登録できます。</div>' : '') : '') + '</div>' :
     '<div class="linkRow">' + (hasUrl ? '<a class="url" href="' + escHtml(c.url) + '" target="_blank" rel="noopener noreferrer">' + escHtml(c.url) + '</a>' : '<span class="note">URL が登録されていません（「編集」で追加できます）</span>') +
       '<div class="lbtns">' + (hasUrl ? '<button class="sm" data-act="open">元ページを開く</button><button class="sm" data-act="copyurl">リンクをコピー</button><button class="sm" data-act="copymdlink">Markdownリンクをコピー</button>' : '') + '</div></div>') +
     '<div class="tagRow">' + (c.tags || []).map(t => '<span class="tag" data-tag="' + escHtml(t) + '">#' + escHtml(t) + '</span>').join('') +
@@ -1532,6 +1546,39 @@ function openEdit(c) {
   };
 }
 
+/* 添付ファイル・リンクの入力（v1.3.1）。行ごとに名前と URL（OneDrive の共有リンクなど） */
+function mountAttEditor(box, initial) {
+  let rows = (initial || []).map(a => Object.assign({}, a));
+  const sync = () => box.querySelectorAll('.attRow').forEach((r, i) => {
+    if (!rows[i]) return;
+    rows[i].name = r.querySelector('.attName').value; rows[i].url = r.querySelector('.attUrl').value;
+  });
+  function render() {
+    box.innerHTML = rows.map((a, i) => '<div class="attRow"><div class="fldRow"><input type="text" class="attName" placeholder="ファイル名・説明" value="' + escHtml(a.name || '') + '">' +
+      '<button type="button" class="sm danger" data-rmatt="' + i + '" title="外す">×</button></div>' +
+      '<input type="url" class="attUrl" placeholder="OneDrive などのリンク（https://…）" value="' + escHtml(a.url || '') + '">' +
+      (a.size ? '<span class="note">' + escHtml(fmtBytes(a.size) + (a.type ? '・' + a.type : '')) + '</span>' : '') + '</div>').join('') +
+      '<button type="button" class="sm" data-addatt="1">＋ リンクを追加</button>';
+  }
+  box.addEventListener('click', e => {
+    const rm = e.target.closest('[data-rmatt]');
+    if (rm) { sync(); rows.splice(+rm.dataset.rmatt, 1); render(); return; }
+    if (e.target.closest('[data-addatt]')) {
+      sync(); rows.push({ name: '', type: '', size: 0, url: '' }); render();
+      const u = box.querySelectorAll('.attUrl'); u[u.length - 1].focus();
+    }
+  });
+  render();
+  return {
+    get() {
+      sync();
+      return rows.map(a => { const o = Object.assign({}, a, { name: String(a.name || '').trim(), url: String(a.url || '').trim() }); if (!o.url) delete o.url; return o; })
+        .filter(a => a.name || a.url || a.size);
+    },
+    bad() { return this.get().find(a => a.url && !isHttpUrl(a.url)) || null; },
+  };
+}
+const ATT_NOTE = '<span class="note">添付ファイルの中身は保存しません。OneDrive などに保存した場合は、共有リンクを貼り付けておけます。</span>';
 function mailFieldsHtml(p) {
   return '<label class="fld"><span>件名</span><input type="text" id="' + p + 'Title"></label>' +
     '<div class="grid2"><label class="fld"><span>差出人</span><input type="text" id="' + p + 'From" placeholder="名前 <address@example.jp>"></label>' +
@@ -1550,16 +1597,19 @@ function readMailFields(root, p) {
 }
 function openMailEdit(c) {
   const m = openModal('<h2>編集（メール）</h2>' + mailFieldsHtml('e') +
+    '<div class="fld"><span>添付ファイル・リンク</span><div id="eAttBox"></div>' + ATT_NOTE + '</div>' +
     '<div class="fld"><span>タグ</span><div id="eTagBox"></div></div>' +
     '<label class="fld"><span>メモ</span><textarea id="eMemo" rows="4"></textarea></label>' +
     '<div class="modalBtns"><button id="eCancel">キャンセル</button><button id="eSave" class="primary">保存</button></div>');
   fillMailFields(m, 'e', c);
+  const attEd = mountAttEditor(m.querySelector('#eAttBox'), c.attachments);
   const tagEd = mountTagEditor(m.querySelector('#eTagBox'), c.tags, 'e');
   m.querySelector('#eMemo').value = c.memo || '';
   m.querySelector('#eCancel').onclick = closeModal;
   m.querySelector('#eSave').onclick = async () => {
+    if (attEd.bad()) { toast('リンクは http:// か https:// で始まる形で入力してください', 4000); return; }
     const f = readMailFields(m, 'e');
-    const nc = pickMeta(Object.assign({}, c, f, { title: f.title || c.title, tags: tagEd.get(), memo: m.querySelector('#eMemo').value, updatedAt: new Date().toISOString() }));
+    const nc = pickMeta(Object.assign({}, c, f, { title: f.title || c.title, attachments: attEd.get(), tags: tagEd.get(), memo: m.querySelector('#eMemo').value, updatedAt: new Date().toISOString() }));
     await dbPutMeta(nc);
     clips = clips.map(x => x.id === c.id ? nc : x);
     closeModal(); renderSites(); renderTagFilter(); renderList(); openClip(nc.id, false);
@@ -1658,12 +1708,12 @@ function applyPaste(html, text) {
   }
   renderPending();
 }
-let pendingTagEd = null;
+let pendingTagEd = null, pendingAttEd = null;
 /* 確認画面の入力内容を下書きへ戻す（再描画の前に呼ぶ） */
 function syncPendingFromForm() {
   const m = $('#modal');
   if (!pending || !m.querySelector('#pTitle')) return;
-  if (pending.kind === 'mail') Object.assign(pending, readMailFields(m, 'p'));
+  if (pending.kind === 'mail') { Object.assign(pending, readMailFields(m, 'p')); if (pendingAttEd) pending.attachments = pendingAttEd.get(); }
   else {
     pending.title = m.querySelector('#pTitle').value; pending.url = m.querySelector('#pUrl').value.trim();
     pending.site = m.querySelector('#pSite').value;
@@ -1685,7 +1735,7 @@ function renderPending() {
     '<div class="infoBox">' + escHtml(info) + (ist && ist.remote ? ' <button class="sm" id="pEmbed">残りの画像を取得</button>' : '') +
       (canSwitch ? ' <button class="sm" id="pKind">' + (mail ? 'Webページとして保存する' : 'メールとして保存する') + '</button>' : '') + '</div>' +
     (mail ? mailFieldsHtml('p') +
-      (d.attachments.length ? '<p class="note">添付：' + escHtml(d.attachments.map(a => a.name + (a.size ? '（' + fmtBytes(a.size) + '）' : '')).join('、')) + '<br>添付ファイルは名前だけを記録します（中身は保存しません）。</p>' : '') +
+      '<div class="fld"><span>添付ファイル・リンク</span><div id="pAttBox"></div>' + ATT_NOTE + '</div>' +
       '<div id="pWarn"></div>'
     : '<label class="fld"><span>タイトル</span><input type="text" id="pTitle"></label>' +
       '<label class="fld"><span>URL' + (d.kind === 'paste' ? '（貼り付けでは自動で入らないので、必要なら入力してください）' : '') + '</span><input type="url" id="pUrl" placeholder="https://..."></label>' +
@@ -1694,7 +1744,8 @@ function renderPending() {
     '<div class="fld"><span>タグ</span><div id="pTagBox"></div></div>' +
     '<label class="fld"><span>メモ</span><textarea id="pMemo" rows="2"></textarea></label>' +
     (d.kind === 'link' ? '' : '<div class="pvBody" id="pvBody"></div>');
-  if (mail) fillMailFields(pv, 'p', d);
+  pendingAttEd = null;
+  if (mail) { fillMailFields(pv, 'p', d); pendingAttEd = mountAttEditor(pv.querySelector('#pAttBox'), d.attachments); }
   else { pv.querySelector('#pTitle').value = d.title; pv.querySelector('#pUrl').value = d.url; pv.querySelector('#pSite').value = d.site; }
   pendingTagEd = mountTagEditor(pv.querySelector('#pTagBox'), d.tags, 'p');
   if (pv.querySelector('#pEmbed')) pv.querySelector('#pEmbed').onclick = async e => {
@@ -1741,6 +1792,7 @@ async function savePending() {
   const d = pending, m = $('#modal');
   if (!d) return;
   const mail = d.kind === 'mail';
+  if (mail && pendingAttEd && pendingAttEd.bad()) { toast('リンクは http:// か https:// で始まる形で入力してください', 4000); return; }
   if (mail) syncPendingFromForm();
   const url = mail ? '' : m.querySelector('#pUrl').value.trim();
   if (url && !isHttpUrl(url)) { toast('URL の形式を確認してください'); return; }
@@ -1906,7 +1958,7 @@ async function importJson(file) {
       meta.url = '';
       for (const k of ['mailFrom', 'mailTo', 'mailCc', 'mailDate', 'messageId']) meta[k] = String(meta[k] || '');
       meta.attachments = (Array.isArray(raw.attachments) ? raw.attachments : []).filter(a => a && typeof a === 'object')
-        .map(a => ({ name: String(a.name || ''), type: String(a.type || ''), size: +a.size || 0 }));
+        .map(a => Object.assign({ name: String(a.name || ''), type: String(a.type || ''), size: +a.size || 0 }, isHttpUrl(a.url) ? { url: String(a.url).trim() } : {}));
     } else for (const k of ['mailFrom', 'mailTo', 'mailCc', 'mailDate', 'messageId', 'attachments']) delete meta[k];
     if (typeof meta.text !== 'string') { meta.text = htmlToText(html); meta.chars = meta.text.replace(/\s/g, '').length; }
     const ex = byId.get(meta.id);
