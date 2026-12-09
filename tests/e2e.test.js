@@ -789,6 +789,138 @@ async function pasteInto(page, sel, data) {
   await ctx5.close();
   }
 
+  // ---- 17. クリップボード（履歴・自動取込） ----
+  {
+  const ctx7 = await browser.newContext({ timezoneId: 'Asia/Tokyo', viewport: { width: 1280, height: 900 } });
+  await ctx7.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://127.0.0.1:${APP_PORT}` });
+  const cb = await ctx7.newPage();
+  cb.on('pageerror', e => errors.push('cb: ' + e.message));
+  await cb.goto(APP);
+  await cb.waitForFunction(() => document.querySelector('#count').textContent !== '');
+  const setClip = t => cb.evaluate(x => navigator.clipboard.writeText(x), t);
+  const getClip = () => cb.evaluate(() => navigator.clipboard.readText());
+  const back = async () => { await cb.waitForTimeout(900); await cb.evaluate(() => window.dispatchEvent(new Event('focus'))); };   // ほかのアプリから戻った
+  const cbItems = () => cb.$$eval('#list li', l => l.map(x => x.classList.contains('divider') ? '[' + x.textContent.replace('⋮⋮', '') + ']' : x.querySelector('.t').textContent));
+  const nCb = () => cb.textContent('#tabNcb');
+  // 自動取込がオフ（既定）のときは読まない
+  await setClip('オフのときのコピー');
+  await back();
+  await cb.waitForTimeout(300);
+  ok('17a 自動取込は既定でオフ（読まない）', (await nCb()) === '');
+  await cb.click('.tab[data-tab="cb"]');
+  ok('17b クリップボードタブ：ボタン・空の案内・サイト絞り込みなし', await cb.isVisible('#cbAdd') && (await cb.textContent('#cbAuto')) === '自動取込：オフ' &&
+    (await cb.textContent('#empty')).includes('自動取込') && !(await cb.isVisible('#fSite')) && await cb.$eval('#fSort option[value="site"]', o => o.disabled));
+  await setClip('配筋検査 12/10 14:00\n  かぶり厚さ  40mm\n');
+  await cb.click('#cbAdd');
+  await cb.waitForFunction(() => document.querySelector('#tabNcb').textContent === '1');
+  ok('17c 「クリップボードから追加」', (await cbItems())[0].startsWith('配筋検査 12/10 14:00'));
+  await cb.click('#list li');
+  await cb.waitForSelector('.rd .cbBody');
+  ok('17d 閲覧画面は空白・改行をそのまま表示', (await cb.textContent('.rd .cbBody')) === '配筋検査 12/10 14:00\n  かぶり厚さ  40mm\n');
+  // 自動取込
+  await cb.click('#cbAuto');
+  ok('17e 自動取込をオン', (await cb.textContent('#cbAuto')) === '自動取込：オン');
+  await setClip('https://example.com/spec.pdf');
+  await back();
+  await cb.waitForFunction(() => document.querySelector('#tabNcb').textContent === '2');
+  ok('17f 戻ってきたときにコピーした文字を自動で追加', (await cbItems())[0] === 'https://example.com/spec.pdf' && (await cb.textContent('#toast')).includes('クリップボードに追加しました'));
+  await back();
+  await cb.waitForTimeout(400);
+  ok('17g 同じ内容のままなら追加しない', (await nCb()) === '2');
+  await setClip('配筋検査 12/10 14:00\n  かぶり厚さ  40mm\n');
+  await back();
+  await cb.waitForFunction(() => document.querySelector('#list li .t').textContent.startsWith('配筋検査'));
+  ok('17h 既にある文字は 2 件目を作らず一番上へ', (await nCb()) === '2');
+  // ⧉ でコピーし直す
+  await cb.click('#list li:nth-child(2) [data-copy]');
+  await cb.waitForFunction(() => document.querySelector('#list li .t').textContent.startsWith('https://'));
+  ok('17i ⧉ でコピーし直し（一番上へ）', (await getClip()) === 'https://example.com/spec.pdf' && (await cb.textContent('#toast')) === 'コピーしました');
+  // アプリ内のコピーは入れない
+  await cb.click('#list li:nth-child(2)');
+  await cb.waitForSelector('.rd [data-act="cbcopy"]');
+  await cb.click('.rd [data-act="cbcopy"]');
+  await back();
+  await cb.waitForTimeout(400);
+  ok('17j アプリ内でコピーした文字は増やさない', (await nCb()) === '2' && (await getClip()).startsWith('配筋検査'));
+  // ブックマークレットの「コピー」は取込の確認画面へ
+  const payload = 'WEBCLIP:v1\n' + JSON.stringify({ wc: 1, v: '1.4.0', mode: 'article', url: 'https://ex.com/a', title: 'BM で取った記事', html: '<p>本文です。</p>' });
+  await setClip(payload);
+  await back();
+  await cb.waitForSelector('#pTitle');
+  ok('17k ブックマークレットのデータは取込の確認画面を開く（履歴に入れない）', await cb.inputValue('#pTitle') === 'BM で取った記事' && (await nCb()) === '2');
+  await cb.click('#iSave');
+  await cb.waitForSelector('#modalWrap[hidden]', { state: 'attached' });
+  ok('17l 保存すると Webページタブへ', await cb.getAttribute('.tab[data-tab="web"]', 'class') === 'tab on' && (await cb.textContent('#tabNweb')) === '1');
+  // Webページタブにいても自動取込は働く（クリップボードタブに入る）
+  await setClip('Webタブで見ているときのコピー');
+  await back();
+  await cb.waitForFunction(() => document.querySelector('#tabNcb').textContent === '3');
+  ok('17m 別のタブを開いていても履歴に入る（タブは切り替えない）', await cb.getAttribute('.tab[data-tab="web"]', 'class') === 'tab on' && (await cb.$$eval('#list li', l => l.length)) === 1);
+  await cb.click('.tab[data-tab="cb"]');
+  // 取込欄への貼り付け
+  await cb.click('#btnImport');
+  await pasteInto(cb, '#pasteBox', { 'text/plain': '貼り付けた文字\n2行目', 'text/html': '<b>貼り付けた文字</b>' });
+  await cb.waitForFunction(() => document.querySelector('#tabNcb').textContent === '4');
+  ok('17n クリップボードタブで貼り付けるとそのまま追加（文字のみ）', await cb.isHidden('#modalWrap') && (await cb.textContent('.rd .cbBody')) === '貼り付けた文字\n2行目');
+  // 編集・検索・タグ
+  await cb.click('.rd .actRow [data-act="edit"]');
+  await cb.waitForSelector('#eText');
+  await cb.fill('#eText', '編集後の文字\n杭頭補強');
+  await addTag(cb, '#eTagIn', 'メモ');
+  await cb.click('#eSave');
+  await cb.waitForSelector('#modalWrap[hidden]', { state: 'attached' });
+  ok('17o 編集（文字・タグ）', (await cb.textContent('.rd .cbBody')) === '編集後の文字\n杭頭補強' && (await cb.textContent('.rd .tagRow')).includes('#メモ'));
+  await cb.fill('#q', '杭頭');
+  ok('17p 検索', JSON.stringify(await cbItems()) === JSON.stringify(['編集後の文字\n杭頭補強']));
+  await cb.fill('#q', '');
+  // 仕切り・再読み込み（起動時の取込）
+  await cb.selectOption('#fSort', 'manual');
+  await cb.click('#btnDivider');
+  await cb.fill('#dvText', '現場B');
+  await cb.press('#dvText', 'Enter');
+  await cb.waitForSelector('#list li.divider');
+  await cb.selectOption('#fSort', 'new');
+  await setClip('起動したときのコピー');
+  await cb.reload();
+  await cb.waitForFunction(() => document.querySelector('#tabNcb').textContent === '5');
+  ok('17q 起動時にも取り込み、タブ・自動取込の設定を保持', await cb.getAttribute('.tab[data-tab="cb"]', 'class') === 'tab on' && (await cb.textContent('#cbAuto')) === '自動取込：オン' && (await cbItems())[0] === '起動したときのコピー');
+  await cb.click('#list li:has-text("起動したときのコピー")');
+  await cb.waitForSelector('.rd [data-act="del"]');
+  await cb.click('.rd [data-act="del"]');
+  await cb.click('#dlg button:text("削除")');
+  await cb.waitForFunction(() => document.querySelector('#tabNcb').textContent === '4');
+  await back();
+  await cb.waitForTimeout(400);
+  ok('17r 削除した項目は、同じ内容が残っていても戻さない', (await nCb()) === '4');
+  // オフにすると読まない
+  await cb.click('#cbAuto');
+  await setClip('オフにした後のコピー');
+  await back();
+  await cb.waitForTimeout(400);
+  ok('17s オフにすると取り込まない', (await nCb()) === '4' && (await cb.textContent('#cbAuto')) === '自動取込：オフ');
+  // 共有メニュー（クリップボードタブ）
+  await cb.goto(APP + '?text=' + encodeURIComponent('共有で受けた文字'));
+  await cb.waitForFunction(() => document.querySelector('#tabNcb').textContent === '5');
+  ok('17t クリップボードタブで共有を受けると履歴に追加', (await cb.textContent('.rd .cbBody')) === '共有で受けた文字');
+  // バックアップ
+  await cb.click('#btnBackup');
+  await cb.waitForSelector('#bExport');
+  ok('17u バックアップ画面の内訳', (await cb.textContent('#modal')).includes('Webページ 1・メール 0・クリップボード 5'));
+  const [dCb] = await Promise.all([cb.waitForEvent('download'), cb.click('#bExport')]);
+  const bkCb = JSON.parse(fs.readFileSync(await dCb.path(), 'utf8'));
+  ok('17v バックアップに履歴（文字そのまま・コピー日時）と仕切り', bkCb.clips.some(c => c.kind === 'cb' && c.text === '配筋検査 12/10 14:00\n  かぶり厚さ  40mm\n' && c.copiedAt) &&
+    bkCb.clips.some(c => c.kind === 'divider' && c.tab === 'cb'));
+  await cb.click('#bClose');
+  await cb.click('#btnHelp, #cbHelp');
+  ok('17w 自動取込の制約を説明', (await cb.textContent('#modal')).includes('裏で見張ることはできません'));
+  await cb.click('#cbHClose');
+  await cb.setViewportSize({ width: 360, height: 760 });
+  const tw = await cb.$eval('.tabs', e => [e.scrollWidth, e.clientWidth, Array.from(e.children).every(b => b.scrollWidth <= b.clientWidth + 1)]);
+  ok('17x 幅 360px で 3 つのタブが収まる', tw[0] <= tw[1] && tw[2], tw);
+  await cb.screenshot({ path: path.join(os.tmpdir(), 'webclip_cb_phone.png') });
+  await ctx7.close();
+  }
+
   await app.screenshot({ path: path.join(os.tmpdir(), 'webclip_pc.png') });
   ok('99 ページエラーなし', errors.length === 0, errors.join(' / '));
 
