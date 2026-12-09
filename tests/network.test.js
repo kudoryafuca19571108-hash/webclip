@@ -141,12 +141,12 @@ async function attempt(page, names) {
   await pg.waitForTimeout(800);
   ok('N2 通常操作で外部への要求が 0 件（ブラウザの記録）', external.length === 0, external.join(' / '));
   ok('N3 通常操作で罠サーバーへのアクセスが 0 件', trapHits.length === 0, trapHits.join(' / '));
-  // 架空メールの本文には onclick が入っている。取り込み時の解析で CSP が「インラインのイベント処理」として報告する（実行はされない）。
+  // 架空メールの本文には onclick が入っている。Chromium の版によっては、取り込み時の解析で CSP が「インラインのイベント処理」として報告する（実行はされない）。
   const blockedNormal = await pg.evaluate(() => window.__wcGuard.blocked());
   ok('N4 通常操作で SecurityGuard・CSP が止めた通信は 0 件（そもそも通信しようとしない）', blockedNormal.every(e => e.api === 'csp:script-src-attr'), JSON.stringify(blockedNormal));
   await pg.click('#rdBody p:has(a.imgPh)');
   await pg.waitForTimeout(300);
-  ok('N4b メール本文の onclick は取り除かれ、押しても実行されない', blockedNormal.length >= 1 && dialogs.length === 0 && await pg.evaluate(() => !document.querySelector('#rdBody [onclick]')), JSON.stringify(dialogs));
+  ok('N4b メール本文の onclick は取り除かれ、押しても実行されない', dialogs.length === 0 && await pg.evaluate(() => !document.querySelector('#rdBody [onclick]')), JSON.stringify(dialogs));
   ok('N5 保存データ画面に区分と保存先の一覧', storedText.includes('A（完全オフライン）') && storedText.includes('IndexedDB') && storedText.includes('localStorage') && storedText.includes('キャッシュ'));
   ok('N6 メールの .md は外部画像をリンクにする（開封確認の画像を読み込ませない）', !/!\[[^\]]*\]\(http/.test(md) && md.includes(`[画像（未保存）](${TRAP}/nocors/r.png)`.replace(TRAP, 'http://127.0.0.1:8768')), md.slice(0, 600));
   // 書き出した .html をブラウザで開いても外部を読まない
