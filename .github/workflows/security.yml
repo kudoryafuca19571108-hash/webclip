@@ -1,0 +1,58 @@
+# セキュリティ検査と回帰テスト（業務用アプリ共通セキュリティ仕様 v1.0 の検証・リリース前確認）
+# push・pull request・手動（Actions → "Security & regression" → Run workflow）で実行し、
+# pages.yml からも呼ばれる（これが失敗したら公開しない）。
+#   1. 依存ライブラリの脆弱性         npm audit（テスト用の Playwright だけ。アプリ本体は外部ライブラリなし）
+#   2. 生成物が最新か                 tools/build-security.js --check（CSP のハッシュ・SecurityGuard）、tools/build-bm.js --check
+#   3. CSP・外部参照・通信コード      tests/security-static.js
+#   4. 実ブラウザでの通信監視         tests/network.test.js（罠サーバー・CSP だけ／ガードだけ・オフライン・file://）
+#   5. 回帰テスト                     tests/e2e.test.js
+# テストデータは架空のもの（tests/fixtures）だけを使う。
+name: Security & regression
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install test dependencies (exactly as locked)
+        run: npm ci
+
+      - name: Dependency vulnerabilities (npm audit)
+        run: npm audit --audit-level=low
+
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Generated files are up to date (CSP hashes, SecurityGuard, bm.js)
+        run: |
+          node tools/build-security.js --check
+          node tools/build-bm.js --check
+
+      - name: Static security checks
+        run: node tests/security-static.js
+
+      - name: Network monitoring in a real browser
+        run: node tests/network.test.js
+
+      - name: Regression tests
+        run: node tests/e2e.test.js

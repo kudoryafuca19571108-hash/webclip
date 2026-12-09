@@ -1,0 +1,17 @@
+{
+  "name": "webclip",
+  "version": "1.5.0",
+  "private": true,
+  "description": "Web ページ・メール・クリップボードを端末内に保存する単一 HTML のアプリ（区分 A：完全オフライン）",
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "node tools/build-security.js",
+    "test": "node tests/run-all.js",
+    "test:static": "node tests/security-static.js",
+    "test:network": "node tests/network.test.js",
+    "test:e2e": "node tests/e2e.test.js"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

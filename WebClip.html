@@ -1,7 +1,125 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="ja" spellcheck="false" translate="no">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uN137t8yR7T//RTaHOMgx47iSAMrkMVRs/0K3Cv/qmI=' 'sha256-YC+6jHc+xMKOV8mqEH2IBP/lmrb9egMlbyFTfCD9Mdw='; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; font-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<script>/*GUARD-START*/
+function installGuard(scope, cfg) {
+  if (scope.__wcGuard) return scope.__wcGuard;
+  var log = [], MAX = 200;
+  var record = function (api, url, why) {
+    var e = { api: api, url: String(url).slice(0, 300), why: why || '', time: Date.now() };
+    if (log.length < MAX) log.push(e);
+    try { scope.console && scope.console.warn('[SecurityGuard] blocked ' + api + ': ' + e.url + (why ? ' (' + why + ')' : '')); } catch (x) {}
+  };
+  var here = function () { try { return scope.location.href; } catch (x) { return 'about:blank'; } };
+  var origin = function () { try { return scope.location.origin; } catch (x) { return 'null'; } };
+  var parse = function (raw) { try { return new URL(String(raw), here()); } catch (x) { return null; } };
+  var allowed = function (raw) {
+    var u = parse(raw);
+    if (!u) return false;
+    if (u.protocol === 'data:' || u.protocol === 'blob:') return true;
+    return !!cfg.sameOrigin && /^https?:$/.test(u.protocol) && u.origin === origin() && origin() !== 'null';
+  };
+  // 利用者が明示的に開くリンク：自分のページ内・http(s)・mailto
+  var navAllowed = function (raw, byUser) {
+    var u = parse(raw);
+    if (!u) return false;
+    if (u.protocol === 'data:' || u.protocol === 'blob:') return true;
+    if (/^https?:$/.test(u.protocol) && u.origin === origin() && origin() !== 'null') return true;
+    return !!byUser && /^(https?|mailto):$/.test(u.protocol);
+  };
+  var urlOf = function (input) { return input && typeof input === 'object' && 'url' in input ? input.url : input; };
+  var lock = function (obj, name, value) { try { Object.defineProperty(obj, name, { value: value, writable: false, configurable: false, enumerable: false }); } catch (x) {} };
+  var secErr = function (api, url) {
+    var msg = 'SecurityGuard: ' + api + ' to ' + String(url).slice(0, 120) + ' is not allowed (offline app)';
+    try { return new DOMException(msg, 'SecurityError'); } catch (x) { return new Error(msg); }
+  };
+  var wrapCtor = function (name, api, never) {
+    var Orig = scope[name];
+    if (typeof Orig !== 'function') return;
+    var Wrapped = function () {
+      var args = Array.prototype.slice.call(arguments);
+      if (!new.target) return Orig.apply(this, args);
+      var url = args[0] === undefined ? '' : args[0];
+      if (never || !allowed(url)) { record(api, url); throw secErr(api, url); }
+      return Reflect.construct(Orig, args, new.target === Wrapped ? Orig : new.target);
+    };
+    Wrapped.prototype = Orig.prototype;
+    try { Object.setPrototypeOf(Wrapped, Orig); } catch (x) {}
+    lock(scope, name, Wrapped);
+  };
+  if (typeof scope.fetch === 'function') {
+    var ofetch = scope.fetch;
+    lock(scope, 'fetch', function fetch(input, init) {
+      var url = urlOf(input);
+      if (!allowed(url)) { record('fetch', url); return Promise.reject(new TypeError('SecurityGuard: fetch blocked (offline app)')); }
+      return ofetch.call(this === undefined || this === null ? scope : this, input, init);
+    });
+  }
+  if (scope.XMLHttpRequest && scope.XMLHttpRequest.prototype) {
+    var P = scope.XMLHttpRequest.prototype, xopen = P.open;
+    lock(P, 'open', function (method, url) {
+      if (!allowed(url)) { record('XMLHttpRequest', url); throw secErr('XMLHttpRequest', url); }
+      return xopen.apply(this, arguments);
+    });
+  }
+  wrapCtor('WebSocket', 'WebSocket', true);
+  wrapCtor('EventSource', 'EventSource', true);
+  wrapCtor('WebTransport', 'WebTransport', true);
+  wrapCtor('RTCPeerConnection', 'RTCPeerConnection', true);
+  wrapCtor('webkitRTCPeerConnection', 'RTCPeerConnection', true);
+  wrapCtor('Worker', 'Worker');
+  wrapCtor('SharedWorker', 'SharedWorker');
+  if (scope.navigator && typeof scope.navigator.sendBeacon === 'function') {
+    var NP = Object.getPrototypeOf(scope.navigator), beacon = NP.sendBeacon;
+    lock(NP, 'sendBeacon', function (url, data) {
+      if (!allowed(url)) { record('sendBeacon', url); return false; }
+      return beacon.call(this, url, data);
+    });
+  }
+  if (typeof scope.importScripts === 'function') {
+    var imp = scope.importScripts;
+    lock(scope, 'importScripts', function () {
+      for (var i = 0; i < arguments.length; i++) if (!allowed(arguments[i])) { record('importScripts', arguments[i]); throw secErr('importScripts', arguments[i]); }
+      return imp.apply(scope, arguments);
+    });
+  }
+  if (typeof scope.open === 'function' && scope.document) {
+    var wopen = scope.open;
+    lock(scope, 'open', function (url) {
+      var ua = scope.navigator && scope.navigator.userActivation;
+      var byUser = ua ? ua.isActive : true;   // userActivation が無い古いブラウザでは判定できない
+      if (url !== undefined && url !== '' && String(url) !== 'about:blank' && !navAllowed(url, byUser)) { record('window.open', url, byUser ? '' : 'no user activation'); return null; }
+      return wopen.apply(scope, arguments);
+    });
+  }
+  if (scope.document && scope.document.addEventListener) {
+    var onLink = function (ev) {
+      var t = ev.target, a = t && t.closest ? t.closest('a[href], area[href]') : null;
+      if (!a) return;
+      var href = a.getAttribute('href') || '';
+      if (href.charAt(0) === '#' || navAllowed(a.href, ev.isTrusted)) return;
+      ev.preventDefault();   // 遷移だけを止める（javascript: のブックマークレット見本はアプリ側の案内を出す）
+      record('link', a.href, ev.isTrusted ? 'scheme' : 'not a user click');
+    };
+    scope.document.addEventListener('click', onLink, true);
+    scope.document.addEventListener('auxclick', onLink, true);
+    scope.document.addEventListener('securitypolicyviolation', function (ev) { record('csp:' + ev.effectiveDirective, ev.blockedURI || 'inline', 'Content-Security-Policy'); });
+  } else if (scope.addEventListener) {
+    scope.addEventListener('securitypolicyviolation', function (ev) { record('csp:' + ev.effectiveDirective, ev.blockedURI || 'inline', 'Content-Security-Policy'); });
+  }
+  var api = Object.freeze({
+    blocked: function () { return log.map(function (e) { return Object.assign({}, e); }); },
+    count: function () { return log.length; },
+  });
+  lock(scope, '__wcGuard', api);
+  return api;
+}
+installGuard(self, {"sameOrigin":false});
+/*GUARD-END*/</script>
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -97,6 +215,7 @@ a{color:var(--accent)}
 .dropHint{outline:3px dashed #9db8f5;outline-offset:-6px}
 .attRow{border:1px solid var(--line2);border-radius:6px;padding:6px;margin-bottom:6px;display:flex;flex-direction:column;gap:4px}
 .attRow .note{margin:0}
+.imgPh{display:inline-block;margin:4px 0;padding:6px 10px;border:1px dashed #b6c0ce;border-radius:6px;background:#f6f8fb;color:var(--sub);font-size:12px;text-decoration:none}
 .kind.cb{background:#dcfce7;color:#166534}
 #list li.cb .t{font-weight:normal;font-size:13px;white-space:pre-wrap;-webkit-line-clamp:3;line-height:1.5}
 #list .cbCopy{cursor:pointer;padding:0;color:var(--accent)}
@@ -229,7 +348,7 @@ a{color:var(--accent)}
 
 <script>
 'use strict';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 /* 保存データ（IndexedDB "webclip"）
    clips  : { id, kind, url, canonical, title, site, author, published, excerpt, image,
               text, chars, images, tags[], memo, createdAt, updatedAt, order }
@@ -743,6 +862,8 @@ function interpretPaste(html, text) {
 }
 
 /* ---------- 書き出し ---------- */
+// 書き出した .html の CSP（tools/csp.js の EXPORT_CSP と同じ。テストで照合）：外部の画像・スクリプトを読み込まない
+const EXPORT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";
 function clipToMarkdown(c, html) {
   const q = s => JSON.stringify(String(s || ''));
   const fm = ['---', 'title: ' + q(c.title)];
@@ -761,7 +882,8 @@ function clipToMarkdown(c, html) {
   if (c.url) md += '元ページ: [' + mdEsc(c.site || hostOf(c.url) || c.url) + '](' + mdUrl(c.url) + ')\n\n';
   if (c.kind === 'mail') md += mailHeadLines(c).map(([k, v]) => '- ' + k + ': ' + mdEsc(v)).concat([attachMd(c)]).filter(Boolean).join('\n') + '\n\n';
   if (c.memo) md += c.memo.split('\n').map(l => '> ' + l).join('\n') + '\n\n';
-  let body = html ? htmlToMarkdown(html) : (c.excerpt ? mdEsc(c.excerpt) : '');
+  // メールは外部画像（開封確認に使われる）をリンクにして書き出す。Obsidian などで開いたときに読み込まないように
+  let body = html ? htmlToMarkdown(c.kind === 'mail' ? hideRemoteImages(html) : html) : (c.excerpt ? mdEsc(c.excerpt) : '');
   const first = body.match(/^# (.*)\n*/);
   if (first && first[1].replace(/\\/g, '').replace(/\s+/g, '') === String(c.title || '').replace(/\s+/g, '')) body = body.slice(first[0].length);
   return md + body + '\n';
@@ -770,7 +892,7 @@ function clipToHtml(c, html) {
   const meta = (c.kind === 'mail' ? mailHeadLines(c).map(([k, v]) => k + '：' + v).concat(['保存 ' + fmtDate(c.createdAt)]).map(escHtml)
       .concat((c.attachments || []).length ? ['添付：' + attachHtml(c)] : []).join('<br>')
     : [c.site || hostOf(c.url), c.author, c.published ? '公開 ' + fmtDate(c.published, false) : '', '保存 ' + fmtDate(c.createdAt)].filter(Boolean).map(escHtml).join(' · '));
-  return '<!DOCTYPE html>\n<html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+  return '<!DOCTYPE html>\n<html lang="ja"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="' + EXPORT_CSP + '"><meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<meta name="referrer" content="no-referrer"><title>' + escHtml(c.title) + '</title><style>' +
     'body{max-width:800px;margin:0 auto;padding:20px;font-family:system-ui,-apple-system,"Segoe UI","Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif;line-height:1.85;color:#1d2430;overflow-wrap:anywhere}' +
     'img{max-width:100%;height:auto}pre{overflow:auto;background:#f6f8fa;padding:10px}table{border-collapse:collapse}td,th{border:1px solid #d9dee6;padding:4px 8px}' +
@@ -778,7 +900,8 @@ function clipToHtml(c, html) {
     '</style></head><body>\n<h1>' + escHtml(c.title) + '</h1>\n<p class="meta">' + meta + (c.url ? '<br>' : '') +
     (c.url ? '<a href="' + escHtml(c.url) + '">' + escHtml(c.url) + '</a>' : '') + '</p>\n' +
     (c.memo ? '<div class="memo">' + escHtml(c.memo) + '</div>\n' : '') + '<hr>\n' +
-    (html ? sanitizeHtml(html, isHttpUrl(c.url) ? c.url : undefined) : '<p>' + escHtml(c.excerpt || '（リンクのみ）') + '</p>') + '\n</body></html>\n';
+    // メールは外部画像をリンクに置き換える（開封確認の画像を、別のソフトで開いたときにも読み込ませない）
+    (html ? (c.kind === 'mail' ? hideRemoteImages : String)(sanitizeHtml(html, isHttpUrl(c.url) ? c.url : undefined)) : '<p>' + escHtml(c.excerpt || '（リンクのみ）') + '</p>') + '\n</body></html>\n';
 }
 function linksMarkdown(list) {
   const groups = new Map();
@@ -849,25 +972,19 @@ async function shrinkImage(bl) {
   const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bm, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.85);
 }
-async function fetchImageData(u) {
-  try {
-    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15000);
-    const r = await fetch(u, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal });
-    clearTimeout(t);
-    if (!r.ok) return '';
-    const d = await shrinkImage(await r.blob());
-    return /^data:image\/(png|jpeg|gif|webp);base64,/.test(d) ? d : '';
-  } catch (e) { return ''; }
-}
-/* 本文中の URL 参照の画像をアプリから取得して埋め込む。他サイトの画像は、そのサイトが CORS を許可している場合だけ取れる */
-async function embedImages(html, onProgress) {
+/* v1.5：アプリから他サイトの画像を取得する機能は廃止（区分 A：connect-src 'none'）。画像はブックマークレットが取込時に、記事のページの中で取得して埋め込む。
+   保存していない画像（URL 参照）は表示せず、押したときだけ元の画像を開くリンクに置き換える（外部への読み込み・開封確認の画像を防ぐ） */
+function hideRemoteImages(html) {
   const b = parseBody(html);
-  const imgs = Array.from(b.querySelectorAll('img')).filter(i => /^https?:/.test(i.getAttribute('src') || ''));
-  const urls = Array.from(new Set(imgs.map(i => i.getAttribute('src'))));
-  const got = new Map(); let done = 0;
-  await Promise.all(urls.map(async u => { got.set(u, await fetchImageData(u)); done++; if (onProgress) onProgress(done, urls.length); }));
-  for (const i of imgs) { const d = got.get(i.getAttribute('src')); if (d) i.setAttribute('src', d); }
-  return { html: b.innerHTML, ok: Array.from(got.values()).filter(Boolean).length, total: urls.length };
+  for (const i of Array.from(b.querySelectorAll('img'))) {
+    const src = i.getAttribute('src') || '';
+    if (/^data:/.test(src)) continue;
+    const a = b.ownerDocument.createElement('a');
+    a.className = 'imgPh'; a.href = src; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = '元の画像を開く（外部のサイト）';
+    a.textContent = '画像（未保存）' + (i.getAttribute('alt') ? '：' + i.getAttribute('alt') : '');
+    i.replaceWith(a);
+  }
+  return b.innerHTML;
 }
 function fmtBytes(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB'; }
 
@@ -1481,14 +1598,15 @@ async function openClip(id, push = true) {
     '<div class="tagRow">' + (c.tags || []).map(t => '<span class="tag" data-tag="' + escHtml(t) + '">#' + escHtml(t) + '</span>').join('') +
       '<button class="sm" data-act="edit">' + ((c.tags || []).length ? 'タグ編集' : '＋ タグ') + '</button></div>' +
     (c.memo ? '<div class="memo">' + escHtml(c.memo) + '</div>' : '') +
-    '<div class="actRow">' + (ist.remote ? '<button data-act="embed">画像を端末に保存（' + ist.remote + '枚）</button>' : '') + '<button data-act="edit">編集</button><button data-act="copymd">Markdownをコピー</button><button data-act="md">.md 保存</button><button data-act="html">.html 保存</button><button data-act="del" class="danger">削除</button></div>' +
+    (ist.remote ? '<div class="note">保存していない画像 ' + ist.remote + ' 枚は表示しません（外部のサイトへアクセスしないため）。「画像（未保存）」を押すと元の画像を開きます。ブックマークレットで取り込み直すと画像も保存できます。</div>' : '') +
+    '<div class="actRow"><button data-act="edit">編集</button><button data-act="copymd">Markdownをコピー</button><button data-act="md">.md 保存</button><button data-act="html">.html 保存</button><button data-act="del" class="danger">削除</button></div>' +
     '<div class="fsRow">文字サイズ <button class="sm" data-act="fs-">A−</button><button class="sm" data-act="fs+">A＋</button></div>' +
     '<hr class="sep"><div class="body" id="rdBody"></div></article>';
   const body = $('#rdBody');
   if (c.kind === 'link' || !html) {
     body.innerHTML = '<div class="linkOnly">' + (c.kind === 'link' ? 'リンクのみ保存しています。' : '本文がありません。') + (c.excerpt ? '<br>' + escHtml(c.excerpt) : '') + '</div>';
   } else {
-    body.innerHTML = sanitizeHtml(html, hasUrl ? c.url : undefined);
+    body.innerHTML = hideRemoteImages(sanitizeHtml(html, hasUrl ? c.url : undefined));
     const h = body.querySelector('h1,h2');
     const norm = t => String(t || '').replace(/\s+/g, '');
     if (h && norm(h.textContent) === norm(c.title) && !body.textContent.slice(0, body.textContent.indexOf(h.textContent)).trim()) h.remove();
@@ -1536,18 +1654,6 @@ async function readerAction(act) {
     toast('削除しました'); return;
   }
   const html = await dbGetBody(c.id);
-  if (act === 'embed') {
-    toast('画像を取得しています…', 60000);
-    const r = await embedImages(html, (d, n) => toast('画像を取得しています… ' + d + '/' + n, 60000));
-    if (r.ok) {
-      const meta = pickMeta(Object.assign({}, c, { images: imageStats(r.html).total, updatedAt: new Date().toISOString() }));
-      try { await dbPutMany([{ meta, html: r.html }]); } catch (e) { toast('保存できませんでした：' + (e && e.message || e), 5000); return; }
-      clips = clips.map(x => x.id === c.id ? meta : x);
-      openClip(c.id, false);
-    }
-    toast(r.ok + ' / ' + r.total + ' 枚を保存しました' + (r.ok < r.total ? '（残りはサイトの制限で取得できません。ブックマークレットで取り込み直すと取れる場合があります）' : ''), 6000);
-    return;
-  }
   if (act === 'copymd') { toast(await copyText(clipToMarkdown(c, html)) ? 'Markdown をコピーしました' : 'コピーできませんでした'); return; }
   if (act === 'md') { download(safeName(c.title) + '.md', clipToMarkdown(c, html), 'text/markdown;charset=utf-8'); return; }
   if (act === 'html') { download(safeName(c.title) + '.html', clipToHtml(c, html), 'text/html;charset=utf-8'); return; }
@@ -1810,7 +1916,7 @@ function renderPending() {
       (ist.total ? '（端末に保存 ' + ist.saved + '・URL 参照 ' + ist.remote + '）' : '') + (mail && d.attachments.length ? '・添付' + d.attachments.length + '件' : '') + '・約' + fmtBytes(d.html.length);
   const canSwitch = d.kind === 'paste' || (mail && d._raw != null);
   pv.innerHTML = '<h3>内容の確認</h3>' +
-    '<div class="infoBox">' + escHtml(info) + (ist && ist.remote ? ' <button class="sm" id="pEmbed">残りの画像を取得</button>' : '') +
+    '<div class="infoBox">' + escHtml(info) + (ist && ist.remote ? '<br>保存していない画像は表示しません（押すと元の画像を開きます）。画像も残すには、ブックマークレットで取り込んでください。' : '') +
       (canSwitch ? ' <button class="sm" id="pKind">' + (mail ? 'Webページとして保存する' : 'メールとして保存する') + '</button>' : '') + '</div>' +
     (mail ? mailFieldsHtml('p') +
       '<div class="fld"><span>添付ファイル・リンク</span><div id="pAttBox"></div>' + ATT_NOTE + '</div>' +
@@ -1826,15 +1932,6 @@ function renderPending() {
   if (mail) { fillMailFields(pv, 'p', d); pendingAttEd = mountAttEditor(pv.querySelector('#pAttBox'), d.attachments); }
   else { pv.querySelector('#pTitle').value = d.title; pv.querySelector('#pUrl').value = d.url; pv.querySelector('#pSite').value = d.site; }
   pendingTagEd = mountTagEditor(pv.querySelector('#pTagBox'), d.tags, 'p');
-  if (pv.querySelector('#pEmbed')) pv.querySelector('#pEmbed').onclick = async e => {
-    const b = e.target; b.disabled = true;
-    const r = await embedImages(d.html, (k, n) => { b.textContent = '取得中… ' + k + '/' + n; });
-    if (pending !== d) return;
-    syncPendingFromForm();
-    d.html = r.html; d.images = imageStats(r.html).total;
-    renderPending();
-    toast(r.ok + ' / ' + r.total + ' 枚を取得しました' + (r.ok < r.total ? '（残りはサイトの制限で取得できません）' : ''), 4000);
-  };
   if (pv.querySelector('#pKind')) pv.querySelector('#pKind').onclick = () => {
     syncPendingFromForm();
     pending = mail ? toWebDraft(d) : toMailDraft(d);
@@ -1843,7 +1940,7 @@ function renderPending() {
   pv.querySelector('#pMemo').value = d.memo || '';
   if (d.kind !== 'link') {
     const b = pv.querySelector('#pvBody');
-    b.innerHTML = d.html || '<span class="note">（本文が空です）</span>';
+    b.innerHTML = d.html ? hideRemoteImages(d.html) : '<span class="note">（本文が空です）</span>';
     decorateBody(b);
   }
   if (mail) {
@@ -1959,6 +2056,7 @@ function openBookmarklet() {
         '<span class="note">' + short.length.toLocaleString() + ' 文字</span></div>' +
         '<p class="note">実行するたびに、公開ページから最新の本体（bm.js）を読み込みます。アプリを更新しても登録し直す必要がありません。インターネット接続が必要です。サイトのセキュリティ設定で外部の読み込みが禁止されているページでは「読み込めません」と表示されるので、完全版か貼り付けを使ってください。</p>' +
         '<div class="infoBox">「アプリへ送る」の送り先：' + escHtml(app) + '</div>' +
+        '<p class="note" id="bmShortRisk">注意：短い版は、実行したページの中で公開ページの bm.js を動かします。万一公開ページが改ざんされると、そのページの内容を読み取られるおそれがあります（アプリ本体は外部と通信しません）。社外秘・個人情報のページでは完全版を使うと安全です。</p>' +
         '<details style="margin-top:8px"><summary class="note" style="cursor:pointer">完全版（長い・本体をすべて含む）</summary>' +
         '<p class="note">外部を読み込まないので、短い版が使えないページでも動く場合があります。とても長いため、スマホのブックマーク編集欄では途中で切れることがあります（最後が <code>void%200</code> または <code>void 0</code> で終わっているか確認してください）。アプリを更新したら登録し直してください。</p>' + fullBox + '</details>'
       : '<div class="warnBox">このアプリをファイル（file://）で開いているため、完全版だけが使えます（「アプリへ送る」も使えません）。GitHub Pages などの https で開くと、短い版と「アプリへ送る」が使えます。</div>' + fullBox) +
@@ -1990,7 +2088,7 @@ async function openBackup() {
   const m = openModal('<h2>バックアップ</h2>' +
     '<div class="kv"><b>保存件数</b>' + realClips().length + ' 件（' + Object.keys(TAB_LABEL).map(t => TAB_LABEL[t] + ' ' + realClips().filter(c => catOf(c) === t).length).join('・') + '）<br><b>最終書き出し</b>' + (lb ? fmtDate(lb) : 'まだありません') +
     (est ? '<br><b>使用容量</b>' + est : '') + (persisted ? '<br><b>保存領域</b>' + persisted : '') + (memMode ? '<br><b>注意</b><span style="color:var(--ng)">保存領域が使えないため、画面を閉じると消えます</span>' : '') + '</div>' +
-    '<h3>全件</h3><div class="fldRow" style="flex-wrap:wrap"><button id="bExport" class="primary">JSON 書き出し</button><button id="bImport">JSON 読み込み</button></div>' +
+    '<h3>全件</h3><div class="fldRow" style="flex-wrap:wrap"><button id="bExport" class="primary">JSON 書き出し</button><button id="bImport">JSON 読み込み</button><button id="bStored">保存データの一覧・削除</button></div>' +
     '<p class="note">読み込みは追加・統合です。同じ記事（同じ ID）は更新日時が新しいほうを残します。</p>' +
     '<h3>' + (curTab === 'mail' ? 'メール一覧' : curTab === 'cb' ? 'クリップボード一覧' : 'リンク一覧') + '</h3><div class="fldRow" style="flex-wrap:wrap"><button id="bLinksMd">.md で保存</button><button id="bLinksCopy">コピー</button></div>' +
     '<p class="note">いま開いているタブ（' + TAB_LABEL[curTab] + '）の一覧を' + (curTab === 'cb' ? '' : '、' + (curTab === 'mail' ? '差出人' : 'サイト') + 'ごとにまとめた') + ' Markdown で書き出します。' +
@@ -2002,6 +2100,48 @@ async function openBackup() {
   m.querySelector('#bLinksMd').onclick = () => download('WebClip_' + ({ web: 'links_', mail: 'mails_', cb: 'clipboard_' })[curTab] + new Date().toISOString().slice(0, 10) + '.md', linksMarkdown(filteredClips(false)), 'text/markdown;charset=utf-8');
   m.querySelector('#bLinksCopy').onclick = async () => toast(await copyText(linksMarkdown(filteredClips(false))) ? 'リンク一覧をコピーしました' : 'コピーできませんでした');
   m.querySelector('#bClose').onclick = closeModal;
+  m.querySelector('#bStored').onclick = openStoredData;
+}
+/* ---------- 保存データの一覧と削除（セキュリティ仕様 1.4） ----------
+   WebClip が端末に保存するもの：IndexedDB「webclip」（clips・bodies）、localStorage の webclip.* キー、オフライン用キャッシュ（webclip-*）。
+   localStorage は自分のキーだけを扱う（ファイルで開いた場合は、ほかの HTML と同じ保存領域のため） */
+const LS_KEYS = { [LS_FS]: '文字サイズ', [LS_BACKUP]: '最終書き出し日時', [LS_SORT]: '並べ替え方法', [LS_TAB]: '開いているタブ', [LS_CBAUTO]: 'クリップボードの自動取込', [LS_CBSEEN]: 'クリップボードの最後に読んだ内容の識別値（文字そのものではない）' };
+async function cacheNames() { try { return (await caches.keys()).filter(k => k.startsWith('webclip-')); } catch (e) { return []; } }
+async function openStoredData() {
+  const n = t => realClips().filter(c => catOf(c) === t).length, dv = clips.filter(isDivider).length;
+  const ls = Object.keys(LS_KEYS).filter(k => { try { return localStorage.getItem(k) != null; } catch (e) { return false; } });
+  const cn = await cacheNames(), g = window.__wcGuard;
+  const m = openModal('<h2>保存データ</h2>' +
+    '<p class="note">WebClip が端末に保存しているものの一覧です。データは端末の外へ送りません（外部との通信はしません）。削除は元に戻せないので、必要なら先に「JSON 書き出し」をしてください。</p>' +
+    '<table class="tagTbl">' +
+    Object.keys(TAB_LABEL).map(t => '<tr><td class="tn">' + TAB_LABEL[t] + '（IndexedDB「webclip」：一覧・本文・画像）</td><td class="n">' + n(t) + '件</td><td class="b"><button class="sm danger" data-sdel="' + t + '"' + (n(t) ? '' : ' disabled') + '>すべて削除</button></td></tr>').join('') +
+    '<tr><td class="tn">仕切り（IndexedDB）</td><td class="n">' + dv + '件</td><td class="b"><button class="sm danger" data-sdel="divider"' + (dv ? '' : ' disabled') + '>すべて削除</button></td></tr>' +
+    '<tr><td class="tn">設定（localStorage）：' + escHtml(ls.map(k => LS_KEYS[k]).join('、') || 'なし') + '</td><td class="n">' + ls.length + '件</td><td class="b"><button class="sm danger" data-sdel="settings"' + (ls.length ? '' : ' disabled') + '>削除</button></td></tr>' +
+    '<tr><td class="tn">オフライン用のアプリ本体（キャッシュ）</td><td class="n">' + cn.length + '件</td><td class="b"><button class="sm danger" data-sdel="cache"' + (cn.length ? '' : ' disabled') + '>削除</button></td></tr>' +
+    '</table>' +
+    '<p class="note">書き出したファイル（JSON・.md・.html）は、ダウンロード先に残ります。不要になったら、そのファイルを削除してください。</p>' +
+    '<h3>セキュリティ</h3><div class="kv"><b>区分</b>A（完全オフライン）<br><b>止めた通信</b>' + (g ? g.count() + ' 件（この画面を開いている間の記録。どこにも送りません）' : '—') + '</div>' +
+    '<div class="modalBtns"><button class="danger" data-sdel="all" style="margin-right:auto">すべて削除</button><button id="sdClose">閉じる</button></div>');
+  m.querySelector('#sdClose').onclick = closeModal;
+  m.onclick = async e => {
+    const b = e.target.closest('[data-sdel]');
+    if (!b) return;
+    const k = b.dataset.sdel;
+    const label = k === 'all' ? 'WebClip のすべての保存データ（記事・メール・クリップボード・仕切り・設定・キャッシュ）' : k === 'settings' ? '設定' : k === 'cache' ? 'オフライン用のキャッシュ' : k === 'divider' ? 'すべての仕切り' : TAB_LABEL[k] + 'のすべての項目';
+    const ok = await choose(label + 'を削除します。元に戻せません。', [{ v: false, label: 'キャンセル' }, { v: true, label: '削除', cls: 'primary' }]);
+    if (!ok) return;
+    const ids = clips.filter(c => k === 'all' || (k === 'divider' ? isDivider(c) : !isDivider(c) && catOf(c) === k)).map(c => c.id);
+    if (k !== 'settings' && k !== 'cache') {
+      for (const id of ids) await dbDelete(id);
+      clips = clips.filter(c => !ids.includes(c.id));
+      if (ids.includes(currentId)) { currentId = null; renderWelcome(); if (isNarrow()) closeReader(); }
+    }
+    if (k === 'settings' || k === 'all') { for (const key of Object.keys(LS_KEYS)) { try { localStorage.removeItem(key); } catch (x) {} } cbSeen = ''; }
+    if (k === 'cache' || k === 'all') { for (const c of await cacheNames()) { try { await caches.delete(c); } catch (x) {} } }
+    if (k === 'settings' || k === 'all') { setFs(16); $('#fSort').value = 'new'; setTab('web'); } else { renderSites(); renderTagFilter(); renderList(); }
+    toast('削除しました');
+    openStoredData();
+  };
 }
 async function exportJson() {
   const out = [];

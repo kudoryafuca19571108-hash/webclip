@@ -1,0 +1,46 @@
+# GitHub Pages への公開。セキュリティ検査と回帰テスト（security.yml）が通ったときだけ公開する。
+# 有効にするには（利用者の操作が必要）：
+#   1. Settings → Pages → Build and deployment → Source を「GitHub Actions」に変える
+#   2. Settings → Secrets and variables → Actions → Variables に PAGES_VIA_ACTIONS = true を追加する
+# 変えるまでは従来どおり「ブランチから公開」のままで、このワークフローは検査だけ行い公開はしない。
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/security.yml
+
+  deploy:
+    needs: checks
+    if: ${{ vars.PAGES_VIA_ACTIONS == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Collect the app files only (no tests, tools or docs)
+        run: |
+          mkdir _site
+          cp WebClip.html index.html sw.js bm.js manifest.webmanifest _site/
+          cp -r icons _site/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

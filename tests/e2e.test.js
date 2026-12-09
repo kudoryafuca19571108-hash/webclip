@@ -47,9 +47,11 @@ async function bookmarkletSource(page, sel = '#bmLinkFull') {
   return { href, code: decodeURIComponent(href.replace(/^javascript:/, '')) };
 }
 // 別オリジンの画像サーバー
+const imgHits = [];   // 別オリジンの画像サーバーへのアクセス（アプリからの通信がないことの確認に使う）
 function serveImages(port, bigPng) {
   const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
   const srv = http.createServer((req, res) => {
+    imgHits.push(req.url + ' ' + (req.headers.referer || ''));
     const u = new URL(req.url, 'http://x').pathname, cors = u.startsWith('/cors/') ? { 'Access-Control-Allow-Origin': '*' } : {};
     if (u.endsWith('/big.png')) { res.writeHead(200, Object.assign({ 'Content-Type': 'image/png' }, cors)); res.end(bigPng); return; }
     res.writeHead(200, Object.assign({ 'Content-Type': 'image/gif' }, cors)); res.end(gif);
@@ -429,13 +431,17 @@ async function pasteInto(page, sel, data) {
   await pw.goto(`http://127.0.0.1:${APP_PORT}/`);
   await pw.waitForURL(/WebClip\.html$/);
   ok('11a トップ URL から WebClip.html へ転送', true);
-  const mf = await pw.evaluate(async () => (await fetch(document.querySelector('link[rel=manifest]').href)).json());
+  // アプリは通信できない（connect-src 'none'・SecurityGuard）ので、マニフェストとアイコンはテスト側（Node）から取得する
+  const mfUrl = await pw.evaluate(() => document.querySelector('link[rel=manifest]').href);
+  const mf = await (await ctx4.request.get(mfUrl)).json();
   ok('11b マニフェスト（名前・standalone・アイコン・共有）', mf.short_name === 'WebClip' && mf.display === 'standalone' &&
     mf.icons.some(i => i.sizes === '512x512' && i.purpose === 'maskable') && mf.share_target && mf.share_target.params.url === 'url');
-  const iconOk = await pw.evaluate(async m => {
-    for (const i of m.icons) { const r = await fetch(i.src); if (!r.ok) return i.src; const b = await createImageBitmap(await r.blob()); if (b.width + 'x' + b.height !== i.sizes) return i.src + ' ' + b.width; }
-    return 'ok';
-  }, mf);
+  let iconOk = 'ok';
+  for (const i of mf.icons) {   // PNG の IHDR から幅・高さを読む
+    const r = await ctx4.request.get(new URL(i.src, mfUrl).href), b = await r.body();
+    if (!r.ok()) { iconOk = i.src; break; }
+    if (b.readUInt32BE(16) + 'x' + b.readUInt32BE(20) !== i.sizes) { iconOk = i.src + ' ' + b.readUInt32BE(16); break; }
+  }
   ok('11c アイコンが読め、サイズが合っている', iconOk === 'ok', iconOk);
   await pw.evaluate(() => navigator.serviceWorker.ready);
   ok('11d Service Worker が有効', await pw.evaluate(() => !!navigator.serviceWorker.controller) || (await pw.reload(), await pw.evaluate(() => !!navigator.serviceWorker.controller)));
@@ -466,23 +472,28 @@ async function pasteInto(page, sel, data) {
     (await pw.textContent('#pvBody')).includes('かぶり厚さは重要'));
   await ctx4.close();
 
-  // ---- 12. 画像の保存（アプリ側） ----
+  // ---- 12. 保存していない画像は表示しない（v1.5、区分 A） ----
   await app.reload();
   await app.waitForFunction(() => document.querySelectorAll('#list li').length === 3);
+  const hits0 = imgHits.length;
   await app.click('#btnImport');
-  await pasteInto(app, '#pasteBox', { 'text/html': `<h1>画像テスト</h1><p>本文</p><img src="${IMGS}/cors/x.png" alt="x"><img src="${IMGS}/nocors/y.png" alt="y">`, 'text/plain': '画像テスト' });
-  await app.waitForSelector('#pEmbed');
-  ok('12a 確認画面に画像の状況', (await app.textContent('.infoBox')).includes('端末に保存 0・URL 参照 2'));
+  await pasteInto(app, '#pasteBox', { 'text/html': `<h1>画像テスト</h1><p>本文</p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="saved"><img src="${IMGS}/cors/x.png" alt="x"><img src="${IMGS}/nocors/y.png" alt="y">`, 'text/plain': '画像テスト' });
+  await app.waitForSelector('#pTitle');
+  ok('12a 確認画面に画像の状況と、未保存の画像を表示しない旨', (await app.textContent('.infoBox')).includes('端末に保存 1・URL 参照 2') && (await app.textContent('.infoBox')).includes('保存していない画像は表示しません') && !(await app.$('#pEmbed')));
+  ok('12b 確認画面：保存済みの画像は表示、未保存は「画像（未保存）」のリンク', await app.$$eval('#pvBody img', l => l.length === 1 && l[0].src.startsWith('data:')) &&
+    await app.$$eval('#pvBody a.imgPh', l => l.map(a => a.getAttribute('href') + '|' + a.textContent).join(',')) === `${IMGS}/cors/x.png|画像（未保存）：x,${IMGS}/nocors/y.png|画像（未保存）：y`);
   await app.fill('#pTitle', '画像テスト（編集済み）');
-  await app.click('#pEmbed');
-  await app.waitForFunction(() => document.querySelector('.infoBox').textContent.includes('端末に保存 1'));
-  ok('12b 「残りの画像を取得」で CORS 許可の画像だけ取得', (await app.textContent('.infoBox')).includes('端末に保存 1・URL 参照 1'));
-  ok('12c 取得後も入力中のタイトルを保持', await app.inputValue('#pTitle') === '画像テスト（編集済み）');
   await app.click('#iSave');
   await app.waitForSelector('.rd h1.ttl:text("画像テスト（編集済み）")');
-  ok('12d 閲覧画面に画像の状況と保存ボタン', (await app.textContent('.rd .metaRow')).includes('端末に保存 1・URL 参照 1') && await app.isVisible('[data-act="embed"]'));
-  const e12 = await app.$eval('#rdBody img[alt="x"]', async i => { i.loading = 'eager'; if (!i.complete) await new Promise(r => { i.onload = r; i.onerror = r; }); return i.src.slice(0, 22) + ' ' + i.naturalWidth; });
-  ok('12e 閲覧画面で埋め込み画像を表示', e12 === 'data:image/gif;base64, 1', e12);
+  ok('12c 閲覧画面：画像を取りに行くボタンはなく、案内を表示', !(await app.$('[data-act="embed"]')) && (await app.textContent('.rd')).includes('保存していない画像 2 枚は表示しません'));
+  const e12 = await app.$eval('#rdBody img', async i => { if (!i.complete) await new Promise(r => { i.onload = r; i.onerror = r; }); return i.src.slice(0, 22) + ' ' + i.naturalWidth; });
+  ok('12d 閲覧画面で端末に保存した画像を表示', e12 === 'data:image/gif;base64, 1' && await app.$$eval('#rdBody a.imgPh', l => l.length) === 2, e12);
+  await app.waitForTimeout(300);
+  ok('12e 外部の画像サーバーへのアクセスは 0 件', imgHits.length === hits0, JSON.stringify(imgHits.slice(hits0)));
+  const [imgTab] = await Promise.all([ctx.waitForEvent('page'), app.click('#rdBody a.imgPh')]);
+  await imgTab.waitForLoadState().catch(() => {});
+  ok('12f 「画像（未保存）」を押したときだけ元の画像を開く（利用者の操作）', imgTab.url() === `${IMGS}/cors/x.png`, imgTab.url());
+  await imgTab.close();
 
   // ---- 13. タグ管理・タグで絞り込み ----
   const tagOpts = () => app.$$eval('#fTag option', l => l.map(x => x.value).filter(Boolean));
